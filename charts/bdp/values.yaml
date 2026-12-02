@@ -511,6 +511,26 @@ ui:
   replicas: 1
   resources:
     requests: { cpu: 100m, memory: 256Mi }
+  # BentoML (Yatai) UI host + BDP auto-login (templates/yatai-ingress.yaml).
+  # serviceName/servicePort: the Service the catalogue's "bentoml" install
+  # creates in global.toolsNamespace (yatai chart, release "bentoml").
+  yatai:
+    enabled: true
+    serviceName: bentoml-yatai
+    servicePort: 80
+    adminSecret: bdp-yatai-admin
+
+# How the platform services + UI replace their pod on upgrade. Unset (the
+# default) = Kubernetes' rolling update: the new pod starts BEFORE the old one
+# stops, so there is no downtime -- but an upgrade of N services needs N free
+# pod slots. bdp47 (2026-11-29) had 3 free of max-pods 110 for 23 new pods and
+# deadlocked ("Too many pods"); the fix there was raising max-pods
+# (docs/SETUP-EXISTING-KUBERNETES.txt STEP 0). Only on a node that cannot get
+# more pod slots, opt in to stop-old-first (each service down while it restarts
+# AND while its new image downloads):
+# upgradeStrategy:
+#   type: RollingUpdate
+#   rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
 
 # One entry per platform service. A single template generates
 # Deployment + Service for each. extraEnv carries the service's
@@ -877,6 +897,15 @@ ingress-nginx:
     # charts ever agree on a certgen image.
     admissionWebhooks:
       enabled: false
+    # Header limits above nginx's 4 x 8k default. Every tool is served on the
+    # same host, so their cookies all ride on each request to /auth; on
+    # 10.0.4.47 Superset's Keycloak sign-in failed with "400 Request Header Or
+    # Cookie Too Large". Keep in step with INGRESS_HEADER_FLAGS in
+    # scripts/setup-existing-k8s.sh (the usual install path).
+    config:
+      large-client-header-buffers: "4 32k"
+      client-header-buffer-size: "16k"
+      proxy-buffer-size: "16k"
 
 # ── Observability (Task E1) ──────────────────────────────────────────────────
 # kube-prometheus-stack (Prometheus + Alertmanager + Grafana) and Loki, vendored

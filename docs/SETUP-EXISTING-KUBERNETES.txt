@@ -38,6 +38,27 @@ can deadlock the whole install (half the pods Pending, node at 99%
 of its memory-request quota). The install command in 4c includes the
 two --set flags that shrink them; do not omit them on small nodes.
 
+Pod COUNT is a separate limit from CPU/memory. Each node runs at most
+max-pods pods (default 110 on k3s, kubeadm and RKE2). BDP itself is
+~45 pods and every catalogue tool adds more (bdp47 reached 107/110 with
+66 tool pods; new pods then sat Pending with "0/1 nodes are available:
+1 Too many pods" while 86% of the CPU was idle). Check:
+
+    kubectl get nodes -o custom-columns=NODE:.metadata.name,MAXPODS:.status.capacity.pods
+
+Below ~200 on a single node, raise it (one-time node setting).
+k3s — /etc/rancher/k3s/config.yaml (create it if missing):
+
+    kubelet-arg:
+      - "max-pods=250"
+
+    sudo systemctl restart k3s      # running pods keep running
+    kubectl get nodes -o custom-columns=NODE:.metadata.name,MAXPODS:.status.capacity.pods
+
+Do not go above ~250 on k3s: each node gets a /24 pod network (254
+addresses). kubeadm: set maxPods in /var/lib/kubelet/config.yaml and
+restart kubelet. setup-existing-k8s.sh warns when the limit is low.
+
 --------------------------------------------------------------------
 STEP 1 — CHECK STORAGE
 --------------------------------------------------------------------
@@ -107,7 +128,13 @@ ingress-nginx:
     # a LoadBalancer IP can be handed out.
     helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
     helm install ingress-nginx ingress-nginx/ingress-nginx \
-      -n ingress-nginx --create-namespace
+      -n ingress-nginx --create-namespace \
+      --set-string controller.config.large-client-header-buffers="4 32k" \
+      --set-string controller.config.client-header-buffer-size=16k \
+      --set-string controller.config.proxy-buffer-size=16k
+    # The three header limits are required: all tools share one host, so
+    # their cookies add up, and nginx's 8k default rejects Keycloak sign-in
+    # with "400 Request Header Or Cookie Too Large".
     kubectl get svc -n ingress-nginx ingress-nginx-controller
     # wait for EXTERNAL-IP
 
@@ -117,7 +144,10 @@ controller directly to the node's ports 80/443 instead:
     helm install ingress-nginx ingress-nginx/ingress-nginx \
       -n ingress-nginx --create-namespace \
       --set controller.hostPort.enabled=true \
-      --set controller.service.type=ClusterIP
+      --set controller.service.type=ClusterIP \
+      --set-string controller.config.large-client-header-buffers="4 32k" \
+      --set-string controller.config.client-header-buffer-size=16k \
+      --set-string controller.config.proxy-buffer-size=16k
 
     kubectl get pods -n ingress-nginx   # controller 1/1 Running
     curl -s -o /dev/null -w '%{http_code}\n' http://<node-public-ip>/

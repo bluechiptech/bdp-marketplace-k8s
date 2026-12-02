@@ -51,6 +51,9 @@ up() {
   helm install ingress-nginx ingress-nginx/ingress-nginx \
     -n ingress-nginx --create-namespace \
     --set controller.service.annotations."service\.beta\.kubernetes\.io/azure-load-balancer-health-probe-request-path"=/healthz \
+    --set-string controller.config.large-client-header-buffers="4 32k" \
+    --set-string controller.config.client-header-buffer-size=16k \
+    --set-string controller.config.proxy-buffer-size=16k \
     --timeout 10m --wait
 
   log "Waiting for the load balancer address"

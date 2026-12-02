@@ -299,7 +299,42 @@ preflight() {
     *) die "TLS_MODE must be acme, existing or none (got: $TLS_MODE)" ;;
   esac
 
+  check_pod_slots
   ensure_chart
+}
+
+# Pod-count headroom. Each node runs at most status.capacity.pods pods (the
+# kubelet's max-pods: 110 by default on k3s/kubeadm/RKE2), whatever its CPU or
+# memory. The platform itself is ~45 pods and every catalogue tool adds more:
+# bdp47 (2026-11-29) reached 107/110 with 66 tool pods, and new pods then sat
+# Pending with "0/1 nodes are available: 1 Too many pods" while the node had
+# 86% of its CPU free. Warn only -- raising max-pods is a node setting this
+# script does not own (see docs/SETUP-EXISTING-KUBERNETES.txt, STEP 0).
+POD_SLOTS_WANTED="${POD_SLOTS_WANTED:-200}"
+check_pod_slots() {
+  local cap used free
+  cap="$(kubectl get nodes -o jsonpath='{range .items[*]}{.status.capacity.pods}{"\n"}{end}' 2>/dev/null \
+    | awk '{s+=$1} END {print s+0}')"
+  used="$(kubectl get pods -A --no-headers \
+    --field-selector=spec.nodeName!=,status.phase!=Succeeded,status.phase!=Failed 2>/dev/null | wc -l)"
+  if [[ -z "$cap" || "$cap" == 0 ]]; then
+    warn "could not read node pod capacity -- skipping the pod-slot check"
+    return
+  fi
+  free=$(( cap - used ))
+  info "pod slots: $used used of $cap (all nodes), $free free"
+  if (( cap < POD_SLOTS_WANTED )); then
+    warn "the cluster allows only $cap pods in total (max-pods per node). BDP plus a
+       handful of catalogue tools needs ~${POD_SLOTS_WANTED}; past the limit new pods stay
+       Pending with \"Too many pods\". Raise the kubelet's max-pods (k3s: add
+         kubelet-arg:
+           - \"max-pods=250\"
+       to /etc/rancher/k3s/config.yaml, then: sudo systemctl restart k3s)
+       -- see docs/SETUP-EXISTING-KUBERNETES.txt, STEP 0."
+  fi
+  if (( free < 30 )); then
+    warn "only $free free pod slots -- installing tools or upgrading may leave pods Pending (\"Too many pods\")"
+  fi
 }
 
 # The chart is the ONE thing this script cannot fetch on demand from a public
@@ -410,6 +445,7 @@ step2_ingress() {
 
   if kubectl get ingressclass "$INGRESS_CLASS" >/dev/null 2>&1; then
     info "ingressclass $INGRESS_CLASS already exists -- reusing it"
+    ensure_ingress_header_limits
   elif [[ -n "$(kubectl get ingressclass --no-headers 2>/dev/null)" ]]; then
     die "an ingress controller exists but not with class '$INGRESS_CLASS'.
        Classes found: $(kubectl get ingressclass --no-headers | awk '{print $1}' | tr '\n' ' ')
@@ -419,6 +455,48 @@ step2_ingress() {
   fi
 
   discover_ingress_ip
+}
+
+# nginx's default header limit (4 x 8k) is too small for this platform: every
+# tool is served on the SAME host (IP mode: <ip>:<nodeport>), browsers do not
+# separate cookies by port, so the oauth2-proxy / Superset / NiFi / Keycloak /
+# UI cookies all ride on every request to <ip>/auth. On 10.0.4.47 (2026-12-01)
+# Superset's "Sign in with Keycloak" died with nginx "400 Request Header Or
+# Cookie Too Large". These are controller-wide ConfigMap keys; nginx has no
+# per-Ingress annotation for them.
+INGRESS_HEADER_FLAGS=(
+  --set-string 'controller.config.large-client-header-buffers=4 32k'
+  --set-string controller.config.client-header-buffer-size=16k
+  --set-string controller.config.proxy-buffer-size=16k
+)
+
+# A reused controller keeps whatever it was installed with. If it is the
+# ingress-nginx release this script (or the chart NOTES) creates, add the
+# header limits in place: same chart version, every other value kept.
+# A controller someone else owns is only warned about -- not ours to change.
+ensure_ingress_header_limits() {
+  local ver current
+  ver="$(helm list -n ingress-nginx -f '^ingress-nginx$' -o json 2>/dev/null \
+    | sed -n 's/.*"chart":"ingress-nginx-\([^"]*\)".*/\1/p' || true)"
+  if [[ -z "$ver" ]]; then
+    warn "ingress controller is not the Helm release ingress-nginx/ingress-nginx;
+       make sure its config has large-client-header-buffers=\"4 32k\",
+       client-header-buffer-size=16k and proxy-buffer-size=16k, or tool sign-in
+       can fail with '400 Request Header Or Cookie Too Large'"
+    return 0
+  fi
+  current="$(kubectl get cm -n ingress-nginx ingress-nginx-controller \
+    -o jsonpath='{.data.large-client-header-buffers}' 2>/dev/null || true)"
+  if [[ "$current" == "4 32k" ]]; then
+    info "ingress-nginx header limits already set"
+    return 0
+  fi
+  info "raising ingress-nginx header limits (chart $ver, other values kept)"
+  helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx >/dev/null 2>&1 || true
+  helm repo update ingress-nginx >/dev/null
+  run helm upgrade ingress-nginx ingress-nginx/ingress-nginx \
+    -n ingress-nginx --version "$ver" --reuse-values \
+    "${INGRESS_HEADER_FLAGS[@]}"
 }
 
 install_ingress_nginx() {
@@ -437,13 +515,15 @@ install_ingress_nginx() {
     run helm install ingress-nginx ingress-nginx/ingress-nginx \
       -n ingress-nginx --create-namespace \
       --set controller.hostPort.enabled=true \
-      --set controller.service.type=ClusterIP
+      --set controller.service.type=ClusterIP \
+      "${INGRESS_HEADER_FLAGS[@]}"
   else
     # Bare metal needs MetalLB (or another allocator) already present for this
     # to get an address; on a cloud provider the service type does it.
     info "installing ingress-nginx with a LoadBalancer service"
     run helm install ingress-nginx ingress-nginx/ingress-nginx \
-      -n ingress-nginx --create-namespace
+      -n ingress-nginx --create-namespace \
+      "${INGRESS_HEADER_FLAGS[@]}"
   fi
 
   run kubectl -n ingress-nginx rollout status deploy/ingress-nginx-controller --timeout=300s

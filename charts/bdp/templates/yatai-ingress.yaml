@@ -1,0 +1,71 @@
+{{- /*
+BentoML's Yatai UI on its own host: yatai.<ip>.sslip.io in IP mode,
+yatai.<domain> otherwise. Yatai's SPA needs the root path (absolute /api/v1
+and /static URLs), so it cannot live under a sub-path of the platform host.
+
+Two Ingresses for the SAME host, merged by ingress-nginx, because an Ingress
+can only point at Services in its own namespace:
+  - /bdp-yatai-sso -> bdp-ui (release namespace): the second hop of the
+    auto-login (bdp-ui src/app/bdp-yatai-sso/route.ts). It logs in to Yatai
+    server-side and hands the browser Yatai's session cookie, which has to be
+    set on THIS host.
+  - /               -> bentoml-yatai (toolsNamespace): everything else.
+
+Until BentoML is installed from the catalogue the second rule has no
+endpoints and the host answers 503 -- expected.
+
+Replaces a hand-applied "yatai-ui" Ingress on bdp47 (2026-11-11) that sent
+/bdp-yatai-sso to Yatai as well, so the auto-login never reached bdp-ui.
+*/ -}}
+{{- /* `| default dict` + per-key defaults: an upgrade with --reuse-values
+       (the .47 runbook) does not merge new values.yaml keys, so ui.yatai is
+       absent there and a bare .Values.ui.yatai.enabled would fail to render. */ -}}
+{{- $y := .Values.ui.yatai | default dict }}
+{{- if (hasKey $y "enabled" | ternary $y.enabled true) }}
+{{- $svcName := $y.serviceName | default "bentoml-yatai" }}
+{{- $svcPort := $y.servicePort | default 80 }}
+{{- $host :=ternary (printf "yatai.%s.sslip.io" .Values.global.externalDomain) (printf "yatai.%s" .Values.global.externalDomain) (eq (include "bdp.isIpMode" .) "true") }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: bdp-yatai-sso
+  labels:
+    app.kubernetes.io/part-of: bdp
+  annotations:
+    # The auto-login response carries Yatai's Set-Cookie plus NextAuth's own.
+    nginx.ingress.kubernetes.io/proxy-buffer-size: 32k
+spec:
+  ingressClassName: {{ .Values.global.ingressClassName }}
+  rules:
+    - host: {{ $host }}
+      http:
+        paths:
+          - path: /bdp-yatai-sso
+            pathType: Prefix
+            backend:
+              service:
+                name: bdp-ui
+                port: { number: 3000 }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: yatai-ui
+  namespace: {{ .Values.global.toolsNamespace }}
+  labels:
+    app.kubernetes.io/part-of: bdp
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 100m
+spec:
+  ingressClassName: {{ .Values.global.ingressClassName }}
+  rules:
+    - host: {{ $host }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ $svcName }}
+                port: { number: {{ $svcPort }} }
+{{- end }}
