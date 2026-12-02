@@ -11,6 +11,10 @@ metadata:
     app.kubernetes.io/part-of: bdp
 spec:
   replicas: 1
+  {{- with $root.Values.upgradeStrategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: {{ $name }}
@@ -278,6 +282,26 @@ rules:
   - apiGroups: [apps]
     resources: [deployments, statefulsets, replicasets, daemonsets, deployments/scale, statefulsets/scale]
     verbs: [get, list, watch, patch, update]
+  {{- /* TrustyaiPostInstall creates the TrustyAIService in the namespace it
+         is told to monitor (configurable, so not only the tools namespace)
+         and deletes it from every namespace on uninstall. */}}
+  - apiGroups: [trustyai.opendatahub.io]
+    resources: [trustyaiservices]
+    verbs: [get, list, watch, create, update, patch, delete]
+  {{- /* KServe's extra manifest (models-web-app UI) creates ClusterRole +
+         ClusterRoleBinding "kserve-models-web-app" and removes them on
+         uninstall. Without this the apply 403'd silently (extra manifests
+         never fail an install) and the UI had no permissions. "create"
+         cannot be limited by name in RBAC, but escalate/bind ARE, so
+         service-manager can only grant permissions it lacks through that one
+         role name -- any other role it creates is capped at its own rights. */}}
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles, clusterrolebindings]
+    verbs: [create]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [clusterroles, clusterrolebindings]
+    resourceNames: [kserve-models-web-app]
+    verbs: [get, update, patch, delete, escalate, bind]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -362,6 +386,30 @@ rules:
   - apiGroups: [monitoring.coreos.com]
     resources: [servicemonitors, podmonitors]
     verbs: [get, list, watch, create, update, patch, delete]
+  {{- /* Exec into tool pods: OpenbaoPostInstall runs `bao operator init`,
+         TrinoCatalogBootstrap runs `mc mb`, and the service page's web
+         terminal (PodExecHandler). portforward: UiAccessService's fallback.
+         Missing on bdp47 (2026-11-28): OpenBao install failed with a bare
+         "An error has occurred" (the 403 on exec). get+create because the
+         exec/portforward upgrade is a GET on older and a POST on newer
+         clients. */}}
+  - apiGroups: [""]
+    resources: [pods/exec, pods/portforward]
+    verbs: [get, create]
+  {{- /* KServe's extra manifest creates ServiceAccount kserve-models-web-app. */}}
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get, create, update, patch, delete]
+  {{- /* CassandraPostInstall server-side applies (= PATCH) the
+         K8ssandraCluster, waits on the operator's CassandraDatacenter and
+         deletes the cluster on uninstall. Missing on bdp47 (2026-11-28):
+         "cannot patch resource k8ssandraclusters". */}}
+  - apiGroups: [k8ssandra.io]
+    resources: [k8ssandraclusters]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [cassandra.datastax.com]
+    resources: [cassandradatacenters]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

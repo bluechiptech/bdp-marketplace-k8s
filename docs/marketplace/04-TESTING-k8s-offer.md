@@ -58,8 +58,12 @@ az aks check-acr -g bdp-airgap-test -n bdp-airgap --acr bdpmarketplace.azurecr.i
 ```bash
 helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
 helm install ingress-nginx ingress-nginx/ingress-nginx -n ingress-nginx --create-namespace \
-  --set controller.service.annotations."service\.beta\.kubernetes\.io/azure-load-balancer-health-probe-request-path"=/healthz
+  --set controller.service.annotations."service\.beta\.kubernetes\.io/azure-load-balancer-health-probe-request-path"=/healthz \
+  --set-string controller.config.large-client-header-buffers="4 32k" \
+  --set-string controller.config.client-header-buffer-size=16k \
+  --set-string controller.config.proxy-buffer-size=16k
 ```
+> The header limits are required too: all tools share one host, so their cookies add up and nginx's 8k default rejects Keycloak sign-in with `400 Request Header Or Cookie Too Large`.
 > The health-probe annotation is required, or the Azure LB probes `/` (404) and never marks the backend healthy.
 
 Get the LB IP and derive the sslip.io domain:

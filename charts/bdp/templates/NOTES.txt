@@ -23,11 +23,18 @@ If you do not already have one, install it now:
     helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
     helm install ingress-nginx ingress-nginx/ingress-nginx \
       -n ingress-nginx --create-namespace \
-      --set controller.service.annotations."service\.beta\.kubernetes\.io/azure-load-balancer-health-probe-request-path"=/healthz
+      --set controller.service.annotations."service\.beta\.kubernetes\.io/azure-load-balancer-health-probe-request-path"=/healthz \
+      --set-string controller.config.large-client-header-buffers="4 32k" \
+      --set-string controller.config.client-header-buffer-size=16k \
+      --set-string controller.config.proxy-buffer-size=16k
 
 That annotation matters on AKS: without it Azure health-probes "/", nginx
 answers 404, and the load balancer marks every backend unhealthy -- you get a
 public IP that serves nothing.
+
+The header limits matter everywhere: all tools share one host, so their
+cookies add up, and nginx's 8k default rejects sign-in with
+"400 Request Header Or Cookie Too Large".
 
 Then read its address:
 

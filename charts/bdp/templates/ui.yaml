@@ -7,6 +7,10 @@ metadata:
     app.kubernetes.io/part-of: bdp
 spec:
   replicas: {{ .Values.ui.replicas }}
+  {{- with .Values.upgradeStrategy }}
+  strategy:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   selector:
     matchLabels:
       app.kubernetes.io/name: bdp-ui
@@ -60,6 +64,29 @@ spec:
                 secretKeyRef: { name: bdp-platform-secrets, key: nextauth-secret }
             - name: KEYCLOAK_ISSUER
               value: {{ include "bdp.keycloakExternalIssuer" . }}
+            {{- /* default dict: --reuse-values upgrades lack ui.yatai (see yatai-ingress.yaml) */}}
+            {{- $y := .Values.ui.yatai | default dict }}
+            {{- $ySvc := $y.serviceName | default "bentoml-yatai" }}
+            {{- $yPort := $y.servicePort | default 80 }}
+            {{- $ySecret := $y.adminSecret | default "bdp-yatai-admin" }}
+            {{- if (hasKey $y "enabled" | ternary $y.enabled true) }}
+            # BentoML (Yatai) auto-login -- see templates/yatai-ingress.yaml.
+            # The UI defaults (127.0.0.1:<NodePort>) are for the pm2 VM and
+            # point at the pod itself here, so both are set explicitly.
+            - name: YATAI_UI_URL
+              value: {{ printf "%s://yatai.%s%s/" (include "bdp.scheme" .) .Values.global.externalDomain (ternary ".sslip.io" "" (eq (include "bdp.isIpMode" .) "true")) | quote }}
+            - name: YATAI_UPSTREAM_URL
+              value: {{ printf "http://%s.%s.svc.cluster.local:%v" $ySvc .Values.global.toolsNamespace $yPort | quote }}
+            # Yatai has no OIDC; BDP signs users in with this one Yatai
+            # account. optional: without the Secret the UI still starts and
+            # "Open UI" lands on Yatai's own login page instead.
+            - name: YATAI_ADMIN_EMAIL
+              valueFrom:
+                secretKeyRef: { name: {{ $ySecret }}, key: YATAI_ADMIN_EMAIL, optional: true }
+            - name: YATAI_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: { name: {{ $ySecret }}, key: YATAI_ADMIN_PASSWORD, optional: true }
+            {{- end }}
             {{- if .Values.global.insecureSkipTlsVerify }}
             # INSECURE (opt-in, testing only): skips TLS verification on the UI
             # pod's server-side OIDC calls so it accepts the ingress self-signed
