@@ -554,6 +554,9 @@ services:
       # so tool UIs go to NodePorts on the address itself (services.yaml runs
       # extraEnv through tpl precisely so this can follow bdp.isIpMode).
       BDP_UI_ACCESS_MODE: '{{ if include "bdp.isIpMode" . }}nodeport{{ else }}ingress{{ end }}'
+      # Trino lineage listener (QA T038): see values.yaml.
+      BDP_TRINO_LINEAGE_ENABLED: "true"
+      BDP_TRINO_LINEAGE_CATALOG_URL: 'http://bdp-catalog.{{ .Release.Namespace }}.svc.cluster.local:7009/api/v1/openlineage/v1/lineage'
   bdp-storage-manager:
     port: 7005
     db: bdp_storage
@@ -566,6 +569,10 @@ services:
     db: bdp_sql
     extraEnv:
       BDP_TRINO_JDBC_URL: jdbc:trino://trino.bdp-services.svc.cluster.local:8080
+      # Lineage + owner registration for tables created in the SQL editor
+      # (CatalogLineageClient). Unset, it defaulted to localhost:7009 and every
+      # post silently failed -> "No lineage recorded" on new tables (QA T038).
+      BDP_CATALOG_URL: http://bdp-catalog:7009
   bdp-catalog:
     port: 7009
     db: bdp_catalog

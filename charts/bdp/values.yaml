@@ -11,103 +11,103 @@ global:
       bdp-auth-service:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-auth-service
-        digest: sha256:3e99512aa9933c79a6ee100fbab3df1d6e9a948928c0e06a113d9ffd35bd0ca3
+        digest: sha256:b0d8325ea1f12e4542e33a498ee61574a4bca981f535be2830bf74dc363f98f5
       bdp-backup-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-backup-manager
-        digest: sha256:df096dceba5bbfb264bd6ef9a58a583bc9ebe48bb0cfdf590dd4027941f126fe
+        digest: sha256:239ccd7ee151d6df8d2132b91196cacc33b8074c33511472ca3f1de414f04930
       bdp-catalog:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-catalog
-        digest: sha256:0c98127949dc196bd79c27b47a43b62bec1597dfb1c1a02dc3203f89b3f0ce4d
+        digest: sha256:3a43b1efb490dd48a67a80e878d0234dbe957040b42a22d1d82c4ad0cf73c417
       bdp-cloud-providers:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-cloud-providers
-        digest: sha256:a416a838cb8b39acef982e799d3f1c57f7063915fe45581403e45f0ffecb480a
+        digest: sha256:676a680f71f71a90c45c2c54953b7a6ea5432814b03c40e7c206d603a668e490
       bdp-cluster-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-cluster-manager
-        digest: sha256:2c357fbbf4340711e5200c8ad7ed5a209ddab3061664a9a9a572114f500a2d6c
+        digest: sha256:e0c9d21a3450148bc00908fe59eca8b2b7d06e1350340d4c6f2bff801ce8492e
       bdp-cluster-registry:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-cluster-registry
-        digest: sha256:e3aefac0a9f3dbeea0ded0208ce2e089df5b640a415502fa4f19f7501e2a2d00
+        digest: sha256:c25084f9acfa1b1e1ba8faae841c2286752dabb973a586d454820d3ccbeebb36
       bdp-config-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-config-manager
-        digest: sha256:57dce9312f3c3e2402cb9f40483617acb503fe2d91170a28bf1983bcad2f7807
+        digest: sha256:ee60ad911658e20b63df72cec83bfa7fa34cddffe49d0ed3f6f643a5cbfcf0a1
       bdp-domain-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-domain-manager
-        digest: sha256:1ee98f10e08545c85f438b5039f4809c99b8f03282426f4ddf8b750ce60ad5b6
+        digest: sha256:8cad9e1ec610a6cc0145f943508ed5fb10fc5ec60cf1bf5506ec1eaf7d911b86
       bdp-gateway:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-gateway
-        digest: sha256:dfd17ca0c5dacfa108ea4ad5c7a2011cb1315bcdcf8144e560d39d337bc30068
+        digest: sha256:0071990f123d54853a8fc762948f3858213a4865548c15ce496e9d927e7c15e1
       bdp-key-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-key-manager
-        digest: sha256:22f13d88fdf1f39e745236be8c838eaa2cc627b1f66d652d2da812bafd135601
+        digest: sha256:5889010f407823208dee2ac85729925e082152ae17eca0f789f0c2b1f257b46e
       bdp-license-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-license-manager
-        digest: sha256:8db18e425c4fdd27848b155bc548702a66e429efb11988c41d809e1662647463
+        digest: sha256:dd23a90567d56fed85fb8f9e635a5d0a221e251416dea394040a0fdaa556d189
       bdp-metering:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-metering
-        digest: sha256:bb63fbb73e01a350cdc10904b5395e2fe39391e848b045e5d604645f894d5be5
+        digest: sha256:2daffa4e0d5c005c0f7cbf45039f533f2f5a004757a3cdf9e2ce02ac676683f3
       bdp-notification-service:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-notification-service
-        digest: sha256:0aed4eabcf1f05a96e5d8d2691b1834bf0e764bf76a3fa70aa31acf4cca62906
+        digest: sha256:1191c12011d8b1a713c0ef47cccecd09577969ab491b5684f4e585da4a4e6c28
       bdp-oracle-migration:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-oracle-migration
-        digest: sha256:45100e330173f5b9940fec21c4a909d27966158535bce6e431f6edd3ae4fc45d
+        digest: sha256:37731c49ae82ff892ddabd39a13c57188dda9aaa4627b018bac3447b3044cde1
       bdp-pipeline-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-pipeline-manager
-        digest: sha256:c3da4f3c79c07f0287acfda64e0d3a687c49bb29f14e661c18ed41ae36fbf0fc
+        digest: sha256:813b6f1ec30d02d9137216e96e21722d1264147e90f6acdb23e91401fae73edc
       bdp-provisioner:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-provisioner
-        digest: sha256:1f0f1f5f40aeff929aae86d5bc6128d93b6a6358d31874833474b7059092a2d9
+        digest: sha256:52f9b143c2f7cabc4e5b20796dfb0f9da1ce261d107527d2dd642eebf8157d11
       bdp-security-policies:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-security-policies
-        digest: sha256:09a75a18fad5dc21ed67a358f9937dfb22f4253b8caad050bccadef3db04b162
+        digest: sha256:a0aa028d26cd8b7b2a5cf4b1f848d6fc196566c65322061979b06db295eb64bf
       bdp-service-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-service-manager
-        digest: sha256:5ba2bf0aed88c6813102a8daa09435ae5b9faec9ecc56da965fef1de47c203a1
+        digest: sha256:dd8abf7380036dcf63659a4755c5654e77246b6473d85a00611a744972c4fdf5
       bdp-service-registry:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-service-registry
-        digest: sha256:7d933c7367060260116f73f0892a428796111696124da58c3e1aba9945fc8241
+        digest: sha256:17718f0b0c323abd6a1d2ce9f1996a1b86e5fefd54da1eaf61e12eca42d9a099
       bdp-sql-engine:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-sql-engine
-        digest: sha256:9d5683f0f80e2c18dfc9fd705506ace9560f16bd46c46de872d03fad90e205d7
+        digest: sha256:895878f6352e4443dfc2614db37021748aeb522606ed9f7273e405027b1f5b9f
       bdp-storage-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-storage-manager
-        digest: sha256:dacfa3f4a0f67d8d158cdb38fd2b764a16bb16f39918c872d9fc410a92ec4cb6
+        digest: sha256:f20205d5cd1b9653377ba875822d4ddc340e56c354900ff1746b6670270129fa
       bdp-update-agent:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-update-agent
-        digest: sha256:21a0fbe327231c55fa0ac0d50398cf0990451e78049662a3a674454e1a0fd80e
+        digest: sha256:c38561a2dfc230a1b8368a8966d6771f03c47e62bceda95d28254f614c910208
       bdp-ui:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-ui
-        digest: sha256:587933018f61cf963e6d3bf1dec48a8fb06bb1ddc19c90cbd853b432ee30dda7
+        digest: sha256:a69eaeea3f23069aa3ba0d2b2588ebceb596e17791865721e99c2ebec97ef8e4
       seed:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-seed
-        digest: sha256:f2a6949d99831ae8b5bb50287ca0754fc1d57935a0361d5e2e2a676c0026ab91
+        digest: sha256:de3a0f44d49f903e7cb5653e9fc962d06070042bd440e537fa7f7393c1c4091a
       emit:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-seed
-        digest: sha256:f2a6949d99831ae8b5bb50287ca0754fc1d57935a0361d5e2e2a676c0026ab91
+        digest: sha256:de3a0f44d49f903e7cb5653e9fc962d06070042bd440e537fa7f7393c1c4091a
       # OFFICIAL Keycloak image (quay.io/keycloak/keycloak:26.8.2-3 mirrored
       # into ACR — digest is content-addressed, so it matches quay's).
       # Patching Keycloak from here on = az acr import the new tag + bump
@@ -593,6 +593,15 @@ services:
       # this a BDP-driven Trino upgrade would silently drop enforcement on a
       # Ranger cluster.
       BDP_TRINO_RANGER_ENABLED: '{{ eq (.Values.global.accessControlMode | default "file") "ranger" }}'
+      # Trino lineage listener (QA T038): Trino posts an OpenLineage event to
+      # bdp-catalog for every query that writes a table, from any client
+      # (Airflow, trino CLI, Superset, notebooks), not just the SQL editor.
+      # Service-manager uploads the plugin it ships to MinIO, then adds the
+      # listener on Trino install/upgrade -- and upgrades an existing Trino
+      # once on startup. Trino runs in toolsNamespace, so the catalog URL must
+      # be fully qualified (the default assumes the pm2 host layout).
+      BDP_TRINO_LINEAGE_ENABLED: "true"
+      BDP_TRINO_LINEAGE_CATALOG_URL: 'http://bdp-catalog.{{ .Release.Namespace }}.svc.cluster.local:7009/api/v1/openlineage/v1/lineage'
   bdp-storage-manager:
     port: 7005
     db: bdp_storage
@@ -605,6 +614,10 @@ services:
     db: bdp_sql
     extraEnv:
       BDP_TRINO_JDBC_URL: jdbc:trino://trino.bdp-services.svc.cluster.local:8080
+      # Lineage + owner registration for tables created in the SQL editor
+      # (CatalogLineageClient). Unset, it defaulted to localhost:7009 and every
+      # post silently failed -> "No lineage recorded" on new tables (QA T038).
+      BDP_CATALOG_URL: http://bdp-catalog:7009
   bdp-catalog:
     port: 7009
     db: bdp_catalog
