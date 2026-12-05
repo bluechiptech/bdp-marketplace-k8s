@@ -77,8 +77,8 @@ There is no default password. The seed job generates one per user:
 
 Then open {{ if .Values.global.tlsSecretName }}https{{ else }}http{{ end }}://{{ .Values.global.externalDomain }} and sign in as "admin".
 
-Every upgrade re-runs the seed and ROTATES that password, so re-read the
-secret after upgrading rather than reusing an old one.
+Upgrades re-run the seed but keep these passwords. To force new ones, delete
+the bdp-credentials secret and upgrade again.
 {{- if not .Values.global.tlsSecretName }}
 
 No TLS certificate is configured, so the platform is served over plain

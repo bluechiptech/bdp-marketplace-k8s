@@ -24,8 +24,19 @@ node /seed/setup-server.js
 SA=/var/run/secrets/kubernetes.io/serviceaccount
 KAPI="https://kubernetes.default.svc"
 TOKEN=$(cat $SA/token)
-existing=$(curl -s --cacert $SA/ca.crt -H "Authorization: Bearer $TOKEN" \
-  "$KAPI/api/v1/namespaces/$NAMESPACE/secrets/bdp-credentials" || true)
+# Only a 404 means "no secret yet". Any other failure (403, 5xx, API not
+# reachable) must stop the seed: treating it as "missing" would silently
+# generate and publish new passwords over the live ones.
+resp=$(curl -s --cacert $SA/ca.crt -H "Authorization: Bearer $TOKEN" -w '\n%{http_code}' \
+  "$KAPI/api/v1/namespaces/$NAMESPACE/secrets/bdp-credentials") \
+  || { echo "ERROR: Kubernetes API not reachable -- refusing to rotate passwords"; exit 1; }
+code=${resp##*$'\n'}
+existing=${resp%$'\n'*}
+case "$code" in
+  200) ;;
+  404) existing='' ;;
+  *) echo "ERROR: reading secret bdp-credentials returned HTTP $code -- refusing to rotate passwords"; exit 1 ;;
+esac
 BDP_ADMIN_PASS=$(printf '%s' "$existing" | jq -r '.data["admin-password"] // empty' | base64 -d 2>/dev/null || true)
 ENGINEER_PASS=$(printf '%s' "$existing" | jq -r '.data["engineer-password"] // empty' | base64 -d 2>/dev/null || true)
 if [ -n "$BDP_ADMIN_PASS" ] && [ -n "$ENGINEER_PASS" ]; then
