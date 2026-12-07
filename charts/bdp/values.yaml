@@ -825,6 +825,17 @@ cert-manager:
 kserve-crd:
   enabled: true
 
+# ── KServe model-serving namespace (templates/kserve-serving.yaml) ───────────
+# Namespace external model teams deploy InferenceServices into, plus a
+# namespace-scoped ServiceAccount (+ long-lived token Secret) they drive it
+# with from outside the cluster. Lives in this chart, not in service-manager's
+# KServe extra manifest: service-manager is least-privilege and cannot create
+# namespaces or grant secret/InferenceService rights it does not hold.
+kserveServing:
+  enabled: true
+  namespace: bdp-serving
+  deployerServiceAccount: kserve-deployer
+
 # ── Shared data volume (Task D1) ─────────────────────────────────────────────
 # Optional RWX PVC (bdp-shared-data) that tools opting in via their descriptor's
 # top-level `sharedStorage` block mount at a common path (e.g. a shared
