@@ -1,0 +1,88 @@
+{{- /*
+  KServe model-serving namespace for external model teams (first user: the AI
+  team, 2026-12-07). They deploy InferenceServices into it from outside the
+  cluster with a kubeconfig built from the token Secret below:
+    server = https://<node IP>:6443, CA + token = kserve-deployer-token.
+
+  Why this chart and not service-manager's extra-manifests/kserve.yaml: that
+  apply runs as bdp-service-manager, which (by design, see services.yaml) can
+  neither create/patch namespaces nor grant secrets/InferenceService rights it
+  does not hold -- on bdp47 it 403'd on the Namespace. helm upgrade runs with
+  the deployer's own rights, same as the tools Namespace in services.yaml.
+
+  The Role is exactly what the AI team asked for; it grants nothing outside
+  this namespace. RBAC rules may name serving.kserve.io before KServe (and its
+  CRDs) is installed -- they just match nothing until then.
+
+  The token Secret is filled in by Kubernetes (.data.token, .data.ca.crt);
+  nothing secret lives here. A rebuild mints a new token, so the kubeconfig
+  handed out must be regenerated after a teardown + redeploy.
+*/}}
+{{- if .Values.kserveServing.enabled }}
+{{- $ns := .Values.kserveServing.namespace }}
+{{- $sa := .Values.kserveServing.deployerServiceAccount }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: bdp
+    app.kubernetes.io/component: kserve-serving
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: bdp
+    app.kubernetes.io/component: kserve-serving
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: bdp
+    app.kubernetes.io/component: kserve-serving
+rules:
+  - apiGroups: ["serving.kserve.io"]
+    resources: ["inferenceservices"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets", "serviceaccounts"]
+    verbs: ["get", "list", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["pods", "pods/log", "services", "events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $sa }}
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: bdp
+    app.kubernetes.io/component: kserve-serving
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $sa }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $sa }}
+    namespace: {{ $ns }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $sa }}-token
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: bdp
+    app.kubernetes.io/component: kserve-serving
+  annotations:
+    kubernetes.io/service-account.name: {{ $sa }}
+type: kubernetes.io/service-account-token
+{{- end }}
