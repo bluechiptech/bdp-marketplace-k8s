@@ -99,7 +99,7 @@ global:
       bdp-ui:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-ui
-        digest: sha256:3e69cdc9d678b683279afefb52090dcbbfcfaef00a392021a8e555cc41e15048
+        digest: sha256:8df0bdf0fb69a56f887cc3b095167ab8a7177f439995aba8ea7426881c344eb9
       seed:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-seed
