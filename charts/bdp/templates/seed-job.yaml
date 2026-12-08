@@ -20,6 +20,7 @@ spec:
       {{- end }}
       restartPolicy: OnFailure
       serviceAccountName: bdp-seed
+      {{- include "bdp.muslDnsConfig" . | nindent 6 }}
       # Start order: PostgreSQL -> Keycloak -> seed. The seed must not start
       # until both are up, and Keycloak must be STABLY up: one 200 from a
       # Keycloak that is still crash-looping (e.g. while PostgreSQL comes up)

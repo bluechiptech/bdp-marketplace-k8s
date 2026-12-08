@@ -98,6 +98,7 @@ spec:
           {{- end }}
           serviceAccountName: bdp-tools-fixer
           restartPolicy: Never
+          {{- include "bdp.muslDnsConfig" . | nindent 10 }}
           initContainers:
             - name: kubectl
               image: {{ include "bdp.image" (dict "root" . "name" "janitor") }}

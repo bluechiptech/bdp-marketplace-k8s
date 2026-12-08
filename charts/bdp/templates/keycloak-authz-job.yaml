@@ -55,6 +55,7 @@ spec:
       {{- end }}
       restartPolicy: OnFailure
       automountServiceAccountToken: false
+      {{- include "bdp.muslDnsConfig" . | nindent 6 }}
       containers:
         - name: keycloak-authz
           image: {{ include "bdp.image" (dict "root" . "name" .Values.seed.image) }}

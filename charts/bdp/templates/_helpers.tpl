@@ -121,3 +121,27 @@ bdp-postgres
   valueFrom:
     secretKeyRef: { name: bdp-platform-secrets, key: master-key }
 {{- end -}}
+
+{{- /*
+Pod dnsConfig for Alpine (musl) pods that call bdp-keycloak.bdp.svc.cluster.local.
+
+Kubernetes' default ndots:5 makes that 4-dot name walk the search list BEFORE
+being tried as written -- and the list ends with the node's DHCP search domain.
+Some ISP/cloud resolvers answer <anything>.<that-domain> with an empty NOERROR,
+which musl takes as final: the name "does not exist" and the seed fails with
+"Keycloak not ready" (seen on the MTN cluster; `KEYCLOAK_URL=http://bdp-keycloak:80`
+worked by hand because a bare name hits <ns>.svc.cluster.local first).
+
+ndots:3 makes musl send any name with 3+ dots exactly as written (no search),
+so the in-cluster FQDN resolves straight from CoreDNS. Names with fewer dots
+keep the search list -- kubernetes.default.svc (2 dots) and bare service
+names like bdp-postgres still work. Step 5b's CoreDNS patch fixes the same
+problem cluster-wide, but it only runs AFTER helm install, i.e. after the seed
+hook has already run (and never, when that hook fails).
+*/ -}}
+{{- define "bdp.muslDnsConfig" -}}
+dnsConfig:
+  options:
+    - name: ndots
+      value: "3"
+{{- end -}}
