@@ -20,6 +20,56 @@ spec:
       {{- end }}
       restartPolicy: OnFailure
       serviceAccountName: bdp-seed
+      # Start order: PostgreSQL -> Keycloak -> seed. The seed must not start
+      # until both are up, and Keycloak must be STABLY up: one 200 from a
+      # Keycloak that is still crash-looping (e.g. while PostgreSQL comes up)
+      # let the seed through and then failed it mid-run. Each wait runs in its
+      # own init container, so `kubectl logs <pod> -c wait-for-keycloak` shows
+      # exactly which dependency an install is stuck on.
+      initContainers:
+        - name: wait-for-postgres
+          image: {{ include "bdp.image" (dict "root" . "name" .Values.seed.image) }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for PostgreSQL at $POSTGRES_HOST:5432 ..."
+              n=0
+              until pg_isready -h "$POSTGRES_HOST" -p 5432 >/dev/null 2>&1; do
+                n=$((n+1))
+                [ $((n % 6)) -eq 0 ] && echo "  still waiting for PostgreSQL ($((n*5))s)"
+                sleep 5
+              done
+              echo "PostgreSQL is accepting connections"
+          env:
+            - name: POSTGRES_HOST
+              value: {{ include "bdp.postgresHost" . }}
+        - name: wait-for-keycloak
+          image: {{ include "bdp.image" (dict "root" . "name" .Values.seed.image) }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              # Ready = KC_STABLE_CHECKS consecutive 200s, 5s apart. Any
+              # failure resets the count, so a Keycloak that answers once
+              # between restarts does not let the seed through.
+              url="$KEYCLOAK_URL/realms/master"
+              need="${KC_STABLE_CHECKS:-6}"
+              echo "Waiting for Keycloak at $url ($need consecutive successes) ..."
+              ok=0; n=0
+              while [ "$ok" -lt "$need" ]; do
+                code=$(curl -s -o /dev/null -m 10 -w '%{http_code}' "$url" || true)
+                if [ "$code" = "200" ]; then ok=$((ok+1)); else ok=0; fi
+                n=$((n+1))
+                [ $((n % 6)) -eq 0 ] && echo "  waiting for Keycloak ($((n*5))s, last HTTP $code, $ok/$need ok)"
+                [ "$ok" -lt "$need" ] && sleep 5
+              done
+              echo "Keycloak is ready"
+          env:
+            - name: KEYCLOAK_URL
+              value: {{ include "bdp.keycloakInternalUrl" . }}
+            - name: KC_STABLE_CHECKS
+              value: "6"
       containers:
         - name: seed
           image: {{ include "bdp.image" (dict "root" . "name" .Values.seed.image) }}
@@ -54,6 +104,10 @@ spec:
               value: {{ include "bdp.platformBaseUrl" . }}
             - name: NAMESPACE
               value: {{ .Release.Namespace }}
+            # setup-server.js's own Keycloak wait (seconds). Its 60s default
+            # is too short for a cold start on a small node.
+            - name: KC_WAIT_SECS
+              value: "300"
 ---
 apiVersion: v1
 kind: ServiceAccount

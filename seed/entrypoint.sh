@@ -14,7 +14,8 @@ until curl -sf "$KEYCLOAK_URL/realms/master" >/dev/null; do sleep 5; done
 echo "Waiting for Postgres at $POSTGRES_HOST:$POSTGRES_PORT ..."
 until pg_isready -h "$POSTGRES_HOST" -p "$POSTGRES_PORT" >/dev/null 2>&1; do sleep 5; done
 
-node /seed/setup-server.js
+node /seed/setup-server.js \
+  || { echo "ERROR: setup-server.js failed (see the Summary above) -- not touching passwords"; exit 1; }
 
 # Credential-neutral re-runs: when bdp-credentials already holds both
 # passwords, keep them — rotating on every upgrade breaks saved logins and
