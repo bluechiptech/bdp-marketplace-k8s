@@ -75,4 +75,35 @@ spec:
     # trusted: it is the token issuer, so a certificate error here is not a
     # browser warning on one page but a failed login everywhere.
     - {{ printf "keycloak.%s" .Values.global.externalDomain | quote }}
+---
+# Issuer for provisioned tool UIs. bdp-service-manager creates one Ingress per
+# tool (<tool>.<externalDomain>) in the tools namespace and annotates it with
+# cert-manager.io/issuer=<this> (BDP_TOOL_TLS_ISSUER); cert-manager's
+# ingress-shim then issues <tool>-tls. An Issuer is namespaced, so the platform
+# Issuer above cannot sign for that namespace -- hence a second one here.
+# Without it every tool subdomain gets nginx's self-signed "Fake Certificate".
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ .Release.Name }}-tools-acme
+  namespace: {{ .Values.global.toolsNamespace }}
+  labels:
+    app.kubernetes.io/part-of: bdp
+spec:
+  acme:
+    server: {{ .Values.global.tls.acmeServer | quote }}
+    email: {{ .Values.global.adminEmail | quote }}
+    privateKeySecretRef:
+      name: {{ .Release.Name }}-tools-acme-account
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: {{ .Values.global.ingressClassName }}
+            {{- with .Values.global.imagePullSecrets }}
+            # Solver pod runs in the tools namespace under its default SA; the
+            # pull secret is created there too (registry-secret.yaml / tools-fixer).
+            podTemplate:
+              spec:
+                imagePullSecrets: {{- toYaml . | nindent 18 }}
+            {{- end }}
 {{- end }}

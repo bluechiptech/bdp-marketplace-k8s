@@ -8,10 +8,9 @@
 # inspects the cluster before it acts, so a second run is a no-op (or a helm
 # upgrade) rather than a second install.
 #
-# Two things it deliberately does NOT do, because they are not setup:
+# One thing it deliberately does NOT do, because it is not setup:
 #   - step 7, activating the license (browser: Dashboard -> License)
-#   - step 8b, TLS for provisioned tool UIs -- that loop runs after each tool
-#     install, not once. See the doc.
+#   (step 8b, TLS for provisioned tool UIs, is now automatic -- see the doc.)
 #
 # Usage:
 #     ./scripts/setup-existing-k8s.sh
@@ -62,6 +61,10 @@ REGISTRY_PASSWORD="${BDP_REGISTRY_PASSWORD:-}"
 #             token in the platform over that same connection.
 TLS_MODE="${BDP_TLS_MODE:-acme}"
 TLS_SECRET="${BDP_TLS_SECRET:-bdp-tls}"
+# TLS_MODE=existing only: a WILDCARD (*.$DOMAIN) TLS secret already created in
+# the tools namespace (bdp-services), used for every tool UI subdomain. Empty =
+# tool UIs over plain HTTP. With TLS_MODE=acme tool certs are automatic.
+TOOLS_TLS_SECRET="${BDP_TOOLS_TLS_SECRET:-}"
 
 # Name of a ReadWriteMany-capable StorageClass (NFS, CephFS, Longhorn, EFS,
 # Filestore) for tool-shared storage. LEAVE EMPTY if the cluster has no RWX
@@ -814,6 +817,7 @@ step4c_install() {
       ;;
     existing)
       args+=(--set "global.tlsSecretName=$TLS_SECRET")
+      [[ -n "$TOOLS_TLS_SECRET" ]]         && args+=(--set "global.tls.toolsSecretName=$TOOLS_TLS_SECRET")
       ;;
     none)
       args+=(--set global.insecureSkipTlsVerify=true)
@@ -1422,12 +1426,12 @@ EOF
   else
     cat <<EOF
 
-   TLS FOR PROVISIONED TOOL UIs (step 8b). Tool ingresses are currently
-   created without a certificate, so spark.$DOMAIN and friends show
-   "connection is not private". The one-time issuer setup and the
-   patch-all-tools loop are in docs/SETUP-EXISTING-KUBERNETES.txt --
-   that loop runs after every tool install, not once, which is why it is
-   not part of setup.
+   TLS FOR PROVISIONED TOOL UIs. With TLS_MODE=acme each tool ingress
+   (spark.$DOMAIN, ranger.$DOMAIN, ...) gets its own Let's Encrypt
+   certificate automatically (issuer $RELEASE-tools-acme in the tools
+   namespace) -- the wildcard DNS record *.$DOMAIN must point at the
+   ingress. With TLS_MODE=existing set BDP_TOOLS_TLS_SECRET to a wildcard
+   secret in the tools namespace. Check: kubectl get certificate -n bdp-services
 EOF
   fi
 
