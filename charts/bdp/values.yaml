@@ -79,7 +79,7 @@ global:
       bdp-service-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-service-manager
-        digest: sha256:0e04e94e515d56f4fbb4a74ac90283e602ef92d60ea1bd0323d3e0da0432f0a5
+        digest: sha256:171c81811e92dc60b7ee389e2b7277051fbe619343a4994b2e237167cb3dfc88
       bdp-service-registry:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-service-registry
