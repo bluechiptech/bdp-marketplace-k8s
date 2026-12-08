@@ -1351,6 +1351,18 @@ loki:
       repository: tools/memcached
       tag: "1.6.39-alpine"
       digest: sha256:aac456c35cd29635b5501fefac58a2e954752006c9d159fbf520dd785e09cbba
+  # The chart sizes its memcached caches for a multi-TB/day cluster:
+  # chunks-cache allocatedMemory 8192 -> a 9830Mi memory REQUEST, results-cache
+  # 1024 -> 1229Mi. On MTN (2 nodes, 32Gi each) that reserved ~11Gi on the
+  # worker for caches using a few hundred Mi, and every later tool install
+  # (ZenML, BentoML, Trino, ...) sat Pending with "Insufficient memory"
+  # (2026-12-08). SingleBinary at our log volume needs a fraction of that.
+  chunksCache:
+    allocatedMemory: 512
+    allocatedCPU: 50m
+  resultsCache:
+    allocatedMemory: 128
+    allocatedCPU: 50m
   memcachedExporter:
     image:
       registry: bdpmarketplace.azurecr.io

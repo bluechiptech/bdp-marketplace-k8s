@@ -1088,6 +1088,13 @@ loki:
       repository: tools/memcached
       tag: "1.6.39-alpine"
       digest: sha256:aac456c35cd29635b5501fefac58a2e954752006c9d159fbf520dd785e09cbba
+  # Same cap as values.yaml: the chart default reserves ~11Gi for caches.
+  chunksCache:
+    allocatedMemory: 512
+    allocatedCPU: 50m
+  resultsCache:
+    allocatedMemory: 128
+    allocatedCPU: 50m
   memcachedExporter:
     image:
       registry: ghcr.io/bluechiptech
