@@ -36,15 +36,21 @@ spec:
             - |
               echo "Waiting for PostgreSQL at $POSTGRES_HOST:5432 ..."
               n=0
-              until pg_isready -h "$POSTGRES_HOST" -p 5432 >/dev/null 2>&1; do
+              until out=$(pg_isready -h "$POSTGRES_HOST" -p 5432 2>&1); do
                 n=$((n+1))
-                [ $((n % 6)) -eq 0 ] && echo "  still waiting for PostgreSQL ($((n*5))s)"
+                [ $((n % 6)) -eq 0 ] && echo "  still waiting for PostgreSQL ($((n*5))s): $out"
                 sleep 5
               done
-              echo "PostgreSQL is accepting connections"
+              echo "PostgreSQL is accepting connections ($out)"
           env:
             - name: POSTGRES_HOST
               value: {{ include "bdp.postgresHost" . }}
+            # Explicit role: libpq otherwise derives one from the local uid,
+            # which fails in images without a passwd entry for it.
+            - name: PGUSER
+              value: postgres
+            - name: PGCONNECT_TIMEOUT
+              value: "5"
         - name: wait-for-keycloak
           image: {{ include "bdp.image" (dict "root" . "name" .Values.seed.image) }}
           command:

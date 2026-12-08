@@ -84,17 +84,28 @@ spec:
             - |
               echo "Waiting for PostgreSQL at $PGHOST:$PGPORT ..."
               n=0
-              until pg_isready -h "$PGHOST" -p "$PGPORT" >/dev/null 2>&1; do
+              until out=$(pg_isready -h "$PGHOST" -p "$PGPORT" 2>&1); do
                 n=$((n+1))
-                [ $((n % 6)) -eq 0 ] && echo "  still waiting for PostgreSQL ($((n*5))s)"
+                # Print pg_isready's own words: a silent loop hid a client-side
+                # error (below) for 26 minutes on the first MTN install.
+                [ $((n % 6)) -eq 0 ] && echo "  still waiting for PostgreSQL ($((n*5))s): $out"
                 sleep 5
               done
-              echo "PostgreSQL is accepting connections"
+              echo "PostgreSQL is accepting connections ($out)"
           env:
             - name: PGHOST
               value: {{ .Values.keycloak.database.host | quote }}
             - name: PGPORT
               value: {{ .Values.keycloak.database.port | quote }}
+            # This pod runs as uid 1000, which has no passwd entry in the
+            # postgresql image. Without an explicit user, libpq looks the uid
+            # up to pick a default role name, fails ("could not look up local
+            # user ID 1000"), and pg_isready never reports ready -- so Keycloak
+            # never starts. Naming the role skips that lookup.
+            - name: PGUSER
+              value: {{ .Values.keycloak.database.user | quote }}
+            - name: PGCONNECT_TIMEOUT
+              value: "5"
           resources:
             requests: { cpu: 10m, memory: 16Mi }
             limits: { memory: 64Mi }
