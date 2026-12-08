@@ -700,6 +700,14 @@ services:
       # VM deployment's UI port); on K8s the browser reaches everything on
       # the ingress, so the public origin host is the bare external domain/IP.
       BDP_GRAFANA_PUBLIC_HOST: '{{ .Values.global.externalDomain }}'
+      # USERINFO, not AUTO: since Keycloak 26.6.2 token introspection answers
+      # {"active":false} for bdp-ui tokens (bdp-platform is not in their
+      # audience), and AUTO only falls back to userinfo on 401/403 -- so every
+      # request got 401 and every panel showed "Unable to verify access
+      # permissions" (.47 and MTN, 2026-12-08). Gateway images built from
+      # bdp-V3 1d368a1 on default to USERINFO; pinning it here also fixes
+      # older images.
+      BDP_GATEWAY_REVOCATION_STRATEGY: USERINFO
       BDP_SVC_7001: http://bdp-auth-service:7001
       BDP_SVC_7002: http://bdp-cluster-manager:7002
       BDP_SVC_7003: http://bdp-service-manager:7003

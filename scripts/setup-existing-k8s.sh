@@ -168,7 +168,10 @@ FAULT_GRACE_SECS="${BDP_FAULT_GRACE_SECS:-180}"
 DRY_RUN="${HELM_DRY_RUN:-0}"
 # ───────────────────────── END CONFIGURATION ─────────────────────────
 
-HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# ${BASH_SOURCE[0]:-$0}: when the script is piped into bash (curl ... | bash)
+# BASH_SOURCE is empty, and under `set -u` the bare form aborts with
+# "BASH_SOURCE[0]: unbound variable".
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 CHART_DIR="${BDP_CHART_DIR:-$HERE/../charts/bdp}"
 VALUES_FILE="${BDP_VALUES_FILE:-$HOME/pull-secrets.yaml}"
 KEYCLOAK_HOST=""            # set once DOMAIN is validated; empty in IP mode
@@ -974,10 +977,17 @@ wait_for_pods() {
     # Jobs (the Keycloak realm seed) are not replica-shaped: done means the
     # requested number of completions succeeded. completions defaults to 1 when
     # unset, and succeeded is absent until the first pod finishes.
+    #
+    # Jobs spawned by a CronJob (bdp-tools-fixer, every 2 minutes) are skipped
+    # here and in the failed-job check below. They are routine maintenance,
+    # not part of the install, and the CronJob keeps its last FAILED run
+    # (failedJobsHistoryLimit). Counting that run kept this wait open forever,
+    # and on MTN the failed-job check aborted a healthy install because of it.
+    # The next scheduled run retries by itself.
     local jobs_pending
     jobs_pending="$(kubectl get job -n "$NAMESPACE" --no-headers \
-      -o custom-columns=NAME:.metadata.name,OK:.status.succeeded,WANT:.spec.completions 2>/dev/null \
-      | awk '{ s = ($2 == "<none>" ? 0 : $2); w = ($3 == "<none>" ? 1 : $3); if (s < w) print $1 }' || true)"
+      -o custom-columns='NAME:.metadata.name,OK:.status.succeeded,WANT:.spec.completions,OWNER:.metadata.ownerReferences[0].kind' 2>/dev/null \
+      | awk '$4 == "CronJob" { next } { s = ($2 == "<none>" ? 0 : $2); w = ($3 == "<none>" ? 1 : $3); if (s < w) print $1 }' || true)"
 
     if [[ -z "$pending" && -z "$jobs_pending" && "$total" -gt 0 ]]; then
       info "all $total workloads ready"
@@ -999,8 +1009,8 @@ wait_for_pods() {
     # evidence.
     local failed_jobs
     failed_jobs="$(kubectl get job -n "$NAMESPACE" \
-      -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.conditions[?(@.type=="Failed")].status}{"\n"}{end}' 2>/dev/null \
-      | awk -F'\t' '$2 ~ /True/ { print $1 }' || true)"
+      -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.conditions[?(@.type=="Failed")].status}{"\t"}{.metadata.ownerReferences[0].kind}{"\n"}{end}' 2>/dev/null \
+      | awk -F'\t' '$2 ~ /True/ && $3 != "CronJob" { print $1 }' || true)"
     if [[ -n "$failed_jobs" ]]; then
       printf '\n'
       local j
