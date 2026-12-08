@@ -70,6 +70,10 @@ function httpRequest(url, options = {}, body = null) {
       res.on("end", () => resolve({ status: res.statusCode, body: data }));
     });
     req.on("error", reject);
+    // No request may hang forever: without this, one stalled connection
+    // swallows a whole wait loop's budget and reports nothing.
+    req.setTimeout(options.timeout || 15000, () =>
+      req.destroy(new Error(`timeout after ${options.timeout || 15000}ms`)));
     if (body) req.write(typeof body === "string" ? body : JSON.stringify(body));
     req.end();
   });
@@ -174,17 +178,28 @@ function setupDatabases() {
 }
 
 // ── 2. Keycloak ─────────────────────────────────────────────────────────
-async function waitForKeycloak(maxWait = 60) {
+async function waitForKeycloak(maxWait = Number(process.env.KC_WAIT_SECS) || 60) {
   log(`Waiting for Keycloak at ${KC_BASE}...`);
   const start = Date.now();
+  let last = "no attempt yet";
+  let lastReport = start;
   while (Date.now() - start < maxWait * 1000) {
     try {
-      const res = await httpRequest(`${KC_BASE}/realms/master`, { method: "GET" });
+      const res = await httpRequest(`${KC_BASE}/realms/master`, { method: "GET", timeout: 10000 });
       if (res.status === 200) { ok("Keycloak is ready"); return true; }
-    } catch {}
+      last = `HTTP ${res.status}`;
+    } catch (e) {
+      // Keep the reason: a bare "not ready" hid why Node failed where curl
+      // (entrypoint.sh) had just succeeded against the same URL.
+      last = `${e.code || "error"}: ${e.message}`;
+    }
+    if (Date.now() - lastReport >= 15000) {
+      console.log(`  ... still waiting (${Math.round((Date.now() - start) / 1000)}s, last: ${last})`);
+      lastReport = Date.now();
+    }
     await new Promise((r) => setTimeout(r, 2000));
   }
-  fail(`Keycloak not ready after ${maxWait}s`);
+  fail(`Keycloak not ready after ${maxWait}s (last: ${last})`);
   return false;
 }
 
@@ -556,6 +571,11 @@ async function main() {
     fail("Keycloak setup had issues");
   }
   console.log("══════════════════════════════════════\n");
+
+  // Exit non-zero on any failure. Exiting 0 here let entrypoint.sh carry on
+  // into the password reset against a realm that was never created, which
+  // died with a misleading `jq: Cannot index object with number`.
+  if (!pgOk || !kcOk) process.exitCode = 1;
 }
 
 main().catch((e) => { fail(e.message); process.exit(1); });

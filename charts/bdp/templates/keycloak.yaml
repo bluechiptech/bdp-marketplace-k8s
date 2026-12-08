@@ -70,6 +70,34 @@ spec:
         runAsUser: 1000
         runAsGroup: 0
         fsGroup: 0
+      # Keycloak exits on its first failed JDBC connection ("Connection to
+      # bdp-postgres:5432 refused"), so starting it before PostgreSQL accepts
+      # connections only burns restarts (6 on a cold small-node install) and
+      # pushes back everything that waits on Keycloak. Hold the pod here until
+      # the database answers; pg_isready ships in the postgresql image.
+      initContainers:
+        - name: wait-for-postgres
+          image: {{ include "bdp.image" (dict "root" . "name" "postgresql") }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              echo "Waiting for PostgreSQL at $PGHOST:$PGPORT ..."
+              n=0
+              until pg_isready -h "$PGHOST" -p "$PGPORT" >/dev/null 2>&1; do
+                n=$((n+1))
+                [ $((n % 6)) -eq 0 ] && echo "  still waiting for PostgreSQL ($((n*5))s)"
+                sleep 5
+              done
+              echo "PostgreSQL is accepting connections"
+          env:
+            - name: PGHOST
+              value: {{ .Values.keycloak.database.host | quote }}
+            - name: PGPORT
+              value: {{ .Values.keycloak.database.port | quote }}
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
       containers:
         - name: keycloak
           image: {{ include "bdp.image" (dict "root" . "name" "keycloak") }}
