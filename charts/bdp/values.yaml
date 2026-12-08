@@ -11,7 +11,7 @@ global:
       bdp-auth-service:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-auth-service
-        digest: sha256:b0d8325ea1f12e4542e33a498ee61574a4bca981f535be2830bf74dc363f98f5
+        digest: sha256:835a71dc4514cb3313a337c78db24fdfef34076ff258f297a27d231edc7f0d8e
       bdp-backup-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-backup-manager
@@ -43,7 +43,7 @@ global:
       bdp-gateway:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-gateway
-        digest: sha256:0071990f123d54853a8fc762948f3858213a4865548c15ce496e9d927e7c15e1
+        digest: sha256:eed16fd212cd71156c5a834088be31b6b008ec9645826e0e9f841a1ceb66b095
       bdp-key-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-key-manager
@@ -67,7 +67,7 @@ global:
       bdp-pipeline-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-pipeline-manager
-        digest: sha256:813b6f1ec30d02d9137216e96e21722d1264147e90f6acdb23e91401fae73edc
+        digest: sha256:7f51449421a82bf1e61cdd98be4ee84475edd3126733d0eddf4b241f3974b1ca
       bdp-provisioner:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-provisioner
@@ -79,19 +79,19 @@ global:
       bdp-service-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-service-manager
-        digest: sha256:dd8abf7380036dcf63659a4755c5654e77246b6473d85a00611a744972c4fdf5
+        digest: sha256:0e04e94e515d56f4fbb4a74ac90283e602ef92d60ea1bd0323d3e0da0432f0a5
       bdp-service-registry:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-service-registry
-        digest: sha256:17718f0b0c323abd6a1d2ce9f1996a1b86e5fefd54da1eaf61e12eca42d9a099
+        digest: sha256:5c0a34bdd9d499afc6623ad349afa874e742ba9d07e04a70a8283b8ca27682ad
       bdp-sql-engine:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-sql-engine
-        digest: sha256:895878f6352e4443dfc2614db37021748aeb522606ed9f7273e405027b1f5b9f
+        digest: sha256:3e41d1f490ac99b50013461d0fc9706cef8b7429e9f29bfd13681533651b5620
       bdp-storage-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-storage-manager
-        digest: sha256:f20205d5cd1b9653377ba875822d4ddc340e56c354900ff1746b6670270129fa
+        digest: sha256:2f313d9822d0415487a0d26c5bc2c50a73768cc16a7851ebcb0bdd695a85a60e
       bdp-update-agent:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-update-agent
@@ -99,15 +99,15 @@ global:
       bdp-ui:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-ui
-        digest: sha256:a69eaeea3f23069aa3ba0d2b2588ebceb596e17791865721e99c2ebec97ef8e4
+        digest: sha256:8df0bdf0fb69a56f887cc3b095167ab8a7177f439995aba8ea7426881c344eb9
       seed:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-seed
-        digest: sha256:de3a0f44d49f903e7cb5653e9fc962d06070042bd440e537fa7f7393c1c4091a
+        digest: sha256:1ba9a91c8040c59f6fe802631d2396a809d1301d89a7514bef4e285b883e899d
       emit:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-seed
-        digest: sha256:de3a0f44d49f903e7cb5653e9fc962d06070042bd440e537fa7f7393c1c4091a
+        digest: sha256:1ba9a91c8040c59f6fe802631d2396a809d1301d89a7514bef4e285b883e899d
       # OFFICIAL Keycloak image (quay.io/keycloak/keycloak:26.8.2-3 mirrored
       # into ACR — digest is content-addressed, so it matches quay's).
       # Patching Keycloak from here on = az acr import the new tag + bump
