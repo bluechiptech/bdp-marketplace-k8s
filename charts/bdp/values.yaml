@@ -103,11 +103,11 @@ global:
       seed:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-seed
-        digest: sha256:de3a0f44d49f903e7cb5653e9fc962d06070042bd440e537fa7f7393c1c4091a
+        digest: sha256:1ba9a91c8040c59f6fe802631d2396a809d1301d89a7514bef4e285b883e899d
       emit:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-seed
-        digest: sha256:de3a0f44d49f903e7cb5653e9fc962d06070042bd440e537fa7f7393c1c4091a
+        digest: sha256:1ba9a91c8040c59f6fe802631d2396a809d1301d89a7514bef4e285b883e899d
       # OFFICIAL Keycloak image (quay.io/keycloak/keycloak:26.8.2-3 mirrored
       # into ACR — digest is content-addressed, so it matches quay's).
       # Patching Keycloak from here on = az acr import the new tag + bump
