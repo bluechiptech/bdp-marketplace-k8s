@@ -24,6 +24,10 @@ Replaces a hand-applied "yatai-ui" Ingress on bdp47 (2026-11-11) that sent
 {{- if (hasKey $y "enabled" | ternary $y.enabled true) }}
 {{- $svcName := $y.serviceName | default "bentoml-yatai" }}
 {{- $svcPort := $y.servicePort | default 80 }}
+{{- $isIp := eq (include "bdp.isIpMode" .) "true" }}
+{{- $tls := .Values.global.tls | default dict }}
+{{- $toolsSecret := $tls.toolsSecretName | default "" }}
+{{- $acme := and (eq ($tls.mode | default "") "acme") (not $isIp) }}
 {{- $host :=ternary (printf "yatai.%s.sslip.io" .Values.global.externalDomain) (printf "yatai.%s" .Values.global.externalDomain) (eq (include "bdp.isIpMode" .) "true") }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -56,8 +60,19 @@ metadata:
     app.kubernetes.io/part-of: bdp
   annotations:
     nginx.ingress.kubernetes.io/proxy-body-size: 100m
+    {{- if and $acme (not $toolsSecret) }}
+    # Same per-tool certificate path as the ingresses service-manager creates
+    # (certificate.yaml's tools Issuer). ingress-nginx serves one certificate
+    # per host, so this also covers bdp-yatai-sso above.
+    cert-manager.io/issuer: {{ printf "%s-tools-acme" .Release.Name }}
+    {{- end }}
 spec:
   ingressClassName: {{ .Values.global.ingressClassName }}
+  {{- if and (not $isIp) (or $toolsSecret $acme) }}
+  tls:
+    - hosts: [{{ $host | quote }}]
+      secretName: {{ $toolsSecret | default "yatai-tls" }}
+  {{- end }}
   rules:
     - host: {{ $host }}
       http:

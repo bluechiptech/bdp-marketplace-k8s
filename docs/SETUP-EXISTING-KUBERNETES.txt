@@ -466,11 +466,21 @@ DNS: the step 3 wildcard record covers every tool automatically.
 If you created individual A records instead, add one per tool you
 install, or add the wildcard now.
 
-TLS: service-manager currently creates tool ingresses WITHOUT a
-certificate, so the browser shows "connection is not private" (or
-what looks like a dead site) on an otherwise working tool UI. This
-is a known gap — it will be automatic in a future release; until
-then, run the following.
+TLS: automatic from the 2026-12-08 release. With global.tls.mode=acme
+the chart creates the Issuer <release>-tools-acme in bdp-services and
+service-manager puts a tls block + cert-manager.io/issuer annotation on
+every tool ingress, so each tool gets its own Let's Encrypt certificate
+the first time its UI is opened from the Dashboard (~1-2 minutes). With
+global.tls.mode=existing, set global.tls.toolsSecretName to a WILDCARD
+*.<domain> secret in bdp-services (installer: BDP_TOOLS_TLS_SECRET).
+
+Without TLS on the tool ingress, nginx answers with its "Kubernetes
+Ingress Controller Fake Certificate" -> NET::ERR_CERT_AUTHORITY_INVALID,
+and because the platform sends HSTS includeSubDomains the browser does
+not even offer "proceed anyway".
+
+OLDER RELEASES ONLY (service-manager before 2026-12-08) — manual
+stopgap:
 
 One-time per cluster (copies the pull secret into the tools
 namespace and creates an ACME issuer there; put YOUR admin email

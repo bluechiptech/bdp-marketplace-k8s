@@ -333,6 +333,14 @@ global:
     # while getting DNS right, because the production endpoint locks you out
     # for a week after five failures on the same name.
     acmeServer: https://acme-v02.api.letsencrypt.org/directory
+    # TLS for provisioned tool UIs (https://<tool>.<externalDomain>).
+    # mode acme: nothing to set -- a <release>-tools-acme Issuer is created in
+    #   global.toolsNamespace and every tool ingress gets its own Let's Encrypt
+    #   certificate (the wildcard DNS record must point at the ingress).
+    # mode existing: name a WILDCARD (*.<externalDomain>) TLS secret that
+    #   already exists in global.toolsNamespace; every tool ingress uses it.
+    #   Empty = tool UIs over plain HTTP.
+    toolsSecretName: ""
   # SECURITY: leave false for any real deployment. When true, the UI pod skips
   # TLS verification on its server-side OIDC calls (NODE_TLS_REJECT_UNAUTHORIZED=0)
   # so it accepts the ingress controller's self-signed default cert. Only for
@@ -588,6 +596,12 @@ services:
       # so tool UIs go to NodePorts on the address itself (services.yaml runs
       # extraEnv through tpl precisely so this can follow bdp.isIpMode).
       BDP_UI_ACCESS_MODE: '{{ if include "bdp.isIpMode" . }}nodeport{{ else }}ingress{{ end }}'
+      # TLS for those per-tool ingresses (templates/certificate.yaml creates the
+      # issuer). Without it nginx serves its "Fake Certificate" on every tool
+      # subdomain, and the platform's HSTS includeSubDomains makes that a hard
+      # "connection is not private" (MTN, 2026-12-08).
+      BDP_TOOL_TLS_ISSUER: '{{ if and (eq .Values.global.tls.mode "acme") (not (include "bdp.isIpMode" .)) }}{{ .Release.Name }}-tools-acme{{ end }}'
+      BDP_TOOL_TLS_SECRET: '{{ .Values.global.tls.toolsSecretName }}'
       # Follows global.accessControlMode: in ranger mode, TrinoValues renders
       # the Ranger access-control block into Trino installs/upgrades. Without
       # this a BDP-driven Trino upgrade would silently drop enforcement on a
