@@ -747,25 +747,41 @@ EOF
   info "values: $VALUES_FILE"
 }
 
-# ── Step 4b: cert-manager CRDs ───────────────────────────────────────
-# The chart renders Certificate/Issuer resources, so the CRDs must exist
-# before the install -- and helm must be told it owns them, or it refuses
-# with "invalid ownership metadata".
-step4b_crds() {
-  [[ "$TLS_MODE" == acme ]] || return 0
-  log "Step 4b - cert-manager CRDs"
-
-  run kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/$CERT_MANAGER_CRDS/cert-manager.crds.yaml"
-
+# ── Step 4b: CRDs the chart's own resources need ─────────────────────
+# The chart renders Certificate/Issuer resources (acme) and a KServe
+# ServingRuntime, so those CRDs must exist before the install -- and helm
+# must be told it owns them, or it refuses with "invalid ownership metadata".
+adopt_crds() {   # $1 = API group suffix to match
   local crd
   # grep finds nothing on a dry pass against a cluster without the CRDs, which
-  # is not an error here -- the apply above is what would have created them.
-  for crd in $(kubectl get crd -o name 2>/dev/null | grep cert-manager.io || true); do
+  # is not an error here -- the apply before it is what would have created them.
+  for crd in $(kubectl get crd -o name 2>/dev/null | grep "$1" || true); do
     run kubectl label    "$crd" app.kubernetes.io/managed-by=Helm --overwrite >/dev/null
     run kubectl annotate "$crd" "meta.helm.sh/release-name=$RELEASE" \
                                 "meta.helm.sh/release-namespace=$NAMESPACE" --overwrite >/dev/null
   done
-  info "CRDs applied and adopted into release $RELEASE"
+}
+
+step4b_crds() {
+  log "Step 4b - CRDs"
+
+  if [[ "$TLS_MODE" == acme ]]; then
+    run kubectl apply -f "https://github.com/cert-manager/cert-manager/releases/download/$CERT_MANAGER_CRDS/cert-manager.crds.yaml"
+    adopt_crds cert-manager.io
+    info "cert-manager CRDs applied and adopted into release $RELEASE"
+  fi
+
+  # KServe: the kserve-crd subchart ships its CRDs as templates, which helm does
+  # not register before it validates the chart's ServingRuntime -- a first
+  # install died with "no matches for kind ServingRuntime". Server-side apply
+  # because the InferenceService CRD is far over the 256KiB annotation limit a
+  # client-side apply would hit.
+  local kserve_crds="$CHART_DIR/charts/kserve-crd/templates"
+  if [[ -d "$kserve_crds" ]]; then
+    run kubectl apply --server-side --force-conflicts -f "$kserve_crds"
+    adopt_crds serving.kserve.io
+    info "KServe CRDs applied and adopted into release $RELEASE"
+  fi
 }
 
 # ── Step 4c: install ─────────────────────────────────────────────────
