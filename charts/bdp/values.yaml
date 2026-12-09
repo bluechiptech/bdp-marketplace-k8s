@@ -71,7 +71,7 @@ global:
       bdp-provisioner:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-provisioner
-        digest: sha256:52f9b143c2f7cabc4e5b20796dfb0f9da1ce261d107527d2dd642eebf8157d11
+        digest: sha256:56219b1df766e00673544a45877c8b19195c061cae057b626dddd26dbb24a923
       bdp-security-policies:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-security-policies
@@ -79,11 +79,11 @@ global:
       bdp-service-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-service-manager
-        digest: sha256:171c81811e92dc60b7ee389e2b7277051fbe619343a4994b2e237167cb3dfc88
+        digest: sha256:2969a1dadd995ddd5ef1e4988b9788756e4bb2051fba34d5baed0092c49f5228
       bdp-service-registry:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-service-registry
-        digest: sha256:5c0a34bdd9d499afc6623ad349afa874e742ba9d07e04a70a8283b8ca27682ad
+        digest: sha256:8defc682db681bb437d0d8579449440337171e9859ee7b326bf0976c090ab91a
       bdp-sql-engine:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-sql-engine
