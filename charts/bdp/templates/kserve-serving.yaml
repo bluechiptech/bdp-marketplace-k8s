@@ -56,6 +56,11 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "pods/log", "services", "events"]
     verbs: ["get", "list", "watch"]
+  # Read-only: the runtimes in this namespace are owned by this chart (below),
+  # so a hand edit would be reverted on the next helm upgrade.
+  - apiGroups: ["serving.kserve.io"]
+    resources: ["servingruntimes"]
+    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -85,4 +90,66 @@ metadata:
   annotations:
     kubernetes.io/service-account.name: {{ $sa }}
 type: kubernetes.io/service-account-token
+{{- with .Values.kserveServing.mlflowPy311Runtime }}
+{{- if .enabled }}
+---
+{{- /*
+  Python 3.11 MLServer runtime for MLflow models (AI team, 2026-12-09).
+  KServe's built-in kserve-mlserver ClusterServingRuntime is
+  seldonio/mlserver:1.3.2 (Python 3.8, MLflow 1.x) and cannot load models
+  saved with MLflow 2.22 / numpy 2. Image: bdp-V3/docker/fraud-mlserver.
+  Fields follow kserve-mlserver (v2 protocol, ports 8080/9000, non-root
+  securityContext); autoSelect is false so InferenceServices opt in with
+  spec.predictor.model.runtime and nothing else changes runtime.
+  MLSERVER_MODEL_NAME's value is a KServe placeholder (the InferenceService
+  name), escaped so Helm emits it literally.
+*/}}
+apiVersion: serving.kserve.io/v1alpha1
+kind: ServingRuntime
+metadata:
+  name: {{ .name }}
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: bdp
+    app.kubernetes.io/component: kserve-serving
+  annotations:
+    prometheus.kserve.io/port: "8080"
+    prometheus.kserve.io/path: /metrics
+spec:
+  supportedModelFormats:
+    - name: mlflow
+      version: "1"
+      autoSelect: false
+    - name: mlflow
+      version: "2"
+      autoSelect: false
+  protocolVersions: ["v2"]
+  multiModel: false
+  containers:
+    - name: kserve-container
+      image: {{ .image }}
+      env:
+        - name: MLSERVER_MODEL_NAME
+          value: {{ "{{.Name}}" | quote }}
+        - name: MLSERVER_MODEL_IMPLEMENTATION
+          value: mlserver_mlflow.MLflowRuntime
+        - name: MLSERVER_MODEL_URI
+          value: /mnt/models
+        - name: MLSERVER_HTTP_PORT
+          value: "8080"
+        - name: MLSERVER_GRPC_PORT
+          value: "9000"
+      ports:
+        - containerPort: 8080
+          protocol: TCP
+      resources:
+        {{- toYaml .resources | nindent 8 }}
+      securityContext:
+        allowPrivilegeEscalation: false
+        privileged: false
+        runAsNonRoot: true
+        capabilities:
+          drop: ["ALL"]
+{{- end }}
+{{- end }}
 {{- end }}

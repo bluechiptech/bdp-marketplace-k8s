@@ -276,6 +276,12 @@ rules:
   - apiGroups: [""]
     resources: [pods, pods/log, services, endpoints, secrets, configmaps, namespaces, events, persistentvolumeclaims]
     verbs: [get, list, watch]
+  {{- /* ClusterCapacityChecker: free CPU/memory per node (allocatable minus
+         scheduled pods' requests) before an install, so a full cluster is
+         reported at once instead of after a 13-minute "Installing". */}}
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [get, list]
   - apiGroups: [""]
     resources: [pods]
     verbs: [delete]
