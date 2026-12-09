@@ -857,6 +857,19 @@ kserveServing:
   enabled: true
   namespace: bdp-serving
   deployerServiceAccount: kserve-deployer
+  # Namespaced ServingRuntime with Python 3.11 + MLServer 1.7.1 + MLflow 2.22
+  # (AI team request 2026-12-09). KServe's built-in kserve-mlserver is
+  # seldonio/mlserver:1.3.2 = Python 3.8 / MLflow 1.x and cannot load their
+  # models. Image source: bdp-V3/docker/fraud-mlserver/Dockerfile -- push it to
+  # ACR BEFORE this chart is upgraded, else the predictor pod ImagePullBackOffs.
+  # InferenceServices select it with spec.predictor.model.runtime: <name>.
+  mlflowPy311Runtime:
+    enabled: true
+    name: mlserver-mlflow-py311
+    image: bdpmarketplace.azurecr.io/ml/fraud-mlserver:1.0
+    resources:
+      requests: { cpu: 500m, memory: 1Gi }
+      limits: { cpu: "1", memory: 2Gi }
 
 # ── Shared data volume (Task D1) ─────────────────────────────────────────────
 # Optional RWX PVC (bdp-shared-data) that tools opting in via their descriptor's
