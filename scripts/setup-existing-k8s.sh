@@ -12,6 +12,11 @@
 #   - step 7, activating the license (browser: Dashboard -> License)
 #   (step 8b, TLS for provisioned tool UIs, is now automatic -- see the doc.)
 #
+# Run on a bare Linux VM (RHEL 9 / Ubuntu) it first creates the cluster
+# itself -- single-node k3s plus the host fixes k3s needs (step -1, see
+# BOOTSTRAP below) -- so a fresh VM needs nothing but this repo and:
+#     BDP_DOMAIN=<vm-ip> BDP_REGISTRY_PASSWORD='...' ./scripts/setup-existing-k8s.sh
+#
 # Usage:
 #     ./scripts/setup-existing-k8s.sh
 #
@@ -59,7 +64,9 @@ REGISTRY_PASSWORD="${BDP_REGISTRY_PASSWORD:-}"
 #             first.
 # none      - plain HTTP. Throwaway test clusters only: Keycloak issues every
 #             token in the platform over that same connection.
-TLS_MODE="${BDP_TLS_MODE:-acme}"
+# EMPTY (the default) picks for you: acme for a domain, none for a bare IP --
+# acme can never work for an IP, so asking for it there was only a way to fail.
+TLS_MODE="${BDP_TLS_MODE:-}"
 TLS_SECRET="${BDP_TLS_SECRET:-bdp-tls}"
 # TLS_MODE=existing only: a WILDCARD (*.$DOMAIN) TLS secret already created in
 # the tools namespace (bdp-services), used for every tool UI subdomain. Empty =
@@ -151,6 +158,31 @@ MAIL_FROM="${BDP_MAIL_FROM:-${MAIL_FROM:-Support@bluechiptech.biz}}"
 # read -- the safer choice when the mailbox is shared.
 NOTIFY_INCLUDE_PASSWORDS="${BDP_NOTIFY_INCLUDE_PASSWORDS:-${NOTIFY_INCLUDE_PASSWORDS:-true}}"
 
+# ── Node bootstrap (fresh VM) ────────────────────────────────────────
+# auto  - when run ON a Linux VM that has no cluster yet (no kubeconfig, no
+#         k3s), install a single-node k3s first; when run on a node that
+#         already runs k3s, apply the host fixes below. Run from a workstation
+#         against someone else's cluster, it does nothing.
+# true  - always bootstrap (installs k3s even if a stale kubeconfig exists).
+# false - never touch the host; the cluster must already exist.
+#
+# The host fixes are what a fresh RHEL 9 VM (BDP-DC-FR, 2026-12-17) needed by
+# hand, each of which otherwise surfaces much later and far from its cause:
+#   - inotify limits: RHEL's 128 max_user_instances is exhausted by ~45 pods
+#     ("Failed to allocate directory watch: Too many open files").
+#   - firewalld: drops k3s pod/service traffic (10.42/10.43), so nginx answers
+#     502 Bad Gateway and pods cannot reach the node's own IP (login fails).
+#   - container-selinux: comes from the RHEL AppStream repo, which an
+#     unregistered system cannot reach, and the k3s installer aborts on it.
+#   - k3s's bundled traefik/servicelb: traefik creates an ingress class that is
+#     not "nginx" (step 2 then refuses), servicelb grabs ports 80/443.
+BOOTSTRAP="${BDP_BOOTSTRAP:-auto}"
+# true: stop and disable firewalld when it is running on a k3s node. false:
+# leave it, and print the firewall-cmd rules that must be opened instead.
+DISABLE_FIREWALLD="${BDP_DISABLE_FIREWALLD:-true}"
+K3S_MAX_PODS="${BDP_K3S_MAX_PODS:-250}"
+K3S_VERSION="${BDP_K3S_VERSION:-}"   # empty = k3s stable channel
+
 # Pinned versions of the two things this script may install itself.
 CERT_MANAGER_CRDS="${BDP_CERT_MANAGER_CRDS:-v1.15.3}"
 LOCAL_PATH_VERSION="${BDP_LOCAL_PATH_VERSION:-v0.0.31}"
@@ -241,6 +273,204 @@ apply_stdin() {
   printf '%s\n' "$manifest" | kubectl apply -f -
 }
 
+# ── Step -1: node bootstrap ──────────────────────────────────────────
+# Turns a bare Linux VM into a single-node cluster this script can install
+# onto, and fixes the host settings that break k3s on RHEL. See BOOTSTRAP in
+# the config block for when it runs. Every change goes through run() or
+# write_root_file(), so DRY_RUN stays read-only here too.
+SUDO=""
+
+write_root_file() {   # path content
+  if [[ "$DRY_RUN" == 1 ]]; then
+    printf '   \033[2m+ write %s\033[0m\n' "$1"
+    return 0
+  fi
+  $SUDO mkdir -p "$(dirname "$1")"
+  printf '%s\n' "$2" | $SUDO tee "$1" >/dev/null
+}
+
+bootstrap_node() {
+  [[ "$BOOTSTRAP" == false ]] && return 0
+  [[ "$(uname -s)" == Linux ]] || return 0
+
+  local have_cluster=false local_k3s=false has_kubeconfig=false
+  if command -v kubectl >/dev/null && kubectl cluster-info >/dev/null 2>&1; then
+    have_cluster=true
+  fi
+  # The unit file, not the binary: a k3s install that died at the SELinux step
+  # leaves /usr/local/bin/k3s behind but never creates the service.
+  if systemctl cat k3s.service >/dev/null 2>&1; then
+    local_k3s=true
+  fi
+  [[ -n "${KUBECONFIG:-}" || -f "$HOME/.kube/config" ]] && has_kubeconfig=true
+
+  if [[ "$BOOTSTRAP" == auto && "$local_k3s" == false ]]; then
+    # A reachable cluster that is not a local k3s is someone else's to run.
+    [[ "$have_cluster" == true ]] && return 0
+    # A kubeconfig that cannot connect is a wrong context or a down cluster,
+    # not an invitation to install k3s on this machine.
+    [[ "$has_kubeconfig" == true ]] && return 0
+  fi
+
+  log "Step -1 - node bootstrap"
+  if (( EUID != 0 )); then
+    command -v sudo >/dev/null || die "node bootstrap needs root or sudo"
+    SUDO=sudo
+  fi
+
+  host_sysctl
+  host_firewall          # before k3s starts, so it never has to restart for it
+  if [[ "$local_k3s" == false ]]; then
+    install_k3s
+  fi
+  ensure_kubeconfig
+  ensure_helm
+}
+
+host_sysctl() {
+  local cur
+  cur="$(sysctl -n fs.inotify.max_user_instances 2>/dev/null || echo 0)"
+  if (( cur >= 8192 )); then
+    info "inotify limits already raised ($cur instances)"
+    return 0
+  fi
+  info "raising inotify limits (was $cur): k3s with ~45 pods exhausts the default"
+  write_root_file /etc/sysctl.d/99-bdp-k8s.conf "# Written by setup-existing-k8s.sh -- k3s + BDP exhaust RHEL's defaults.
+fs.inotify.max_user_instances = 8192
+fs.inotify.max_user_watches = 1048576
+fs.file-max = 2097152"
+  # -p on this one file, not --system: RHEL's own sysctl.d files report
+  # "Invalid argument" for some keys, and that non-zero exit would kill set -e.
+  run $SUDO sysctl -q -p /etc/sysctl.d/99-bdp-k8s.conf
+}
+
+install_k3s() {
+  info "no cluster here -- installing single-node k3s${K3S_VERSION:+ $K3S_VERSION}"
+  command -v curl >/dev/null || die "curl is required to install k3s"
+
+  # Written BEFORE the install, so k3s starts with it the first time:
+  #   traefik   - its ingress class is not "nginx"; step 2 installs nginx
+  #   servicelb - would take ports 80/443 that the ingress needs
+  #   max-pods  - 110 is too few for BDP plus a handful of tools (STEP 0)
+  #   0644      - so the copy into ~/.kube works without root afterwards
+  write_root_file /etc/rancher/k3s/config.yaml "# Written by setup-existing-k8s.sh
+disable:
+  - traefik
+  - servicelb
+kubelet-arg:
+  - \"max-pods=$K3S_MAX_PODS\"
+write-kubeconfig-mode: \"0644\""
+
+  local -a k3s_env=()
+  [[ -n "$K3S_VERSION" ]] && k3s_env+=("INSTALL_K3S_VERSION=$K3S_VERSION")
+
+  # RHEL family: the k3s-selinux RPM needs container-selinux from AppStream,
+  # which an unregistered RHEL cannot reach ("nothing provides
+  # container-selinux >= 3:2.191.0-1"). Try to install it; failing that, skip
+  # the policy and run SELinux permissive, which is what k3s needs without it.
+  if [[ -f /etc/redhat-release ]] && command -v rpm >/dev/null; then
+    if rpm -q container-selinux >/dev/null 2>&1; then
+      info "container-selinux present"
+    elif [[ "$DRY_RUN" != 1 ]] && $SUDO dnf install -y container-selinux >/dev/null 2>&1; then
+      info "installed container-selinux"
+    else
+      warn "container-selinux is not installable (RHEL not registered with Red Hat?).
+   Installing k3s without its SELinux policy and setting SELinux to permissive.
+   Register the system and install container-selinux + k3s-selinux to go back
+   to enforcing."
+      k3s_env+=(INSTALL_K3S_SKIP_SELINUX_RPM=true)
+      if [[ "$(getenforce 2>/dev/null || true)" == Enforcing ]]; then
+        run $SUDO setenforce 0
+      fi
+      if [[ -f /etc/selinux/config ]] && grep -q '^SELINUX=enforcing' /etc/selinux/config; then
+        run $SUDO sed -i 's/^SELINUX=enforcing/SELINUX=permissive/' /etc/selinux/config
+      fi
+    fi
+  fi
+
+  if [[ "$DRY_RUN" == 1 ]]; then
+    printf '   \033[2m+ curl -sfL https://get.k3s.io | %s sh -\033[0m\n' "${k3s_env[*]:-}"
+    return 0
+  fi
+  curl -sfL https://get.k3s.io | $SUDO env ${k3s_env[@]+"${k3s_env[@]}"} sh - \
+    || die "the k3s installer failed -- see its output above"
+
+  # The Node object appears a few seconds after the service starts; `kubectl
+  # wait` fails outright on "no matching resources", so poll for it first.
+  local i
+  for i in $(seq 1 60); do
+    $SUDO k3s kubectl get nodes --no-headers 2>/dev/null | grep -q . && break
+    sleep 3
+  done
+  $SUDO k3s kubectl wait --for=condition=Ready node --all --timeout=180s >/dev/null \
+    || die "k3s installed but the node never became Ready: sudo journalctl -u k3s -n 50"
+  info "k3s is up"
+}
+
+host_firewall() {
+  systemctl is-active --quiet firewalld 2>/dev/null || { info "firewalld not running"; return 0; }
+
+  if [[ "$DISABLE_FIREWALLD" != true ]]; then
+    warn "firewalld is running and DISABLE_FIREWALLD=$DISABLE_FIREWALLD. Without these rules
+   nginx answers 502 and pods cannot reach the node IP:
+     sudo firewall-cmd --permanent --zone=trusted --add-source=10.42.0.0/16
+     sudo firewall-cmd --permanent --zone=trusted --add-source=10.43.0.0/16
+     sudo firewall-cmd --permanent --add-port={80,443,6443,10250}/tcp
+     sudo firewall-cmd --permanent --add-port=30000-32767/tcp
+     sudo firewall-cmd --permanent --add-port=8472/udp
+     sudo firewall-cmd --reload"
+    return 0
+  fi
+
+  info "stopping firewalld: it drops k3s pod traffic (k3s's own guidance is to disable it)"
+  run $SUDO systemctl disable --now firewalld
+  # Stopping firewalld flushes the nftables rules k3s laid down next to it.
+  # A restart lays them down again; running pods keep running through it.
+  if systemctl is-active --quiet k3s 2>/dev/null; then
+    info "restarting k3s to re-create its network rules"
+    run $SUDO systemctl restart k3s
+    if [[ "$DRY_RUN" != 1 ]]; then
+      sleep 10
+      $SUDO k3s kubectl wait --for=condition=Ready node --all --timeout=180s >/dev/null || true
+    fi
+  fi
+}
+
+ensure_kubeconfig() {
+  [[ -f /etc/rancher/k3s/k3s.yaml ]] || return 0
+  # helm reads only the kubeconfig (k3s's kubectl also falls back to
+  # /etc/rancher/k3s/k3s.yaml, so kubectl working proves nothing for helm).
+  if [[ -f "$HOME/.kube/config" ]] \
+       && kubectl --kubeconfig "$HOME/.kube/config" cluster-info >/dev/null 2>&1; then
+    export KUBECONFIG="$HOME/.kube/config"
+    return 0
+  fi
+  info "pointing kubectl and helm at the local k3s (~/.kube/config)"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    printf '   \033[2m+ cp /etc/rancher/k3s/k3s.yaml ~/.kube/config\033[0m\n'
+  else
+    mkdir -p "$HOME/.kube"
+    [[ -f "$HOME/.kube/config" ]] && cp "$HOME/.kube/config" "$HOME/.kube/config.bak.$(date +%s)"
+    $SUDO cat /etc/rancher/k3s/k3s.yaml > "$HOME/.kube/config"
+    chmod 600 "$HOME/.kube/config"
+  fi
+  export KUBECONFIG="$HOME/.kube/config"
+}
+
+ensure_helm() {
+  if command -v helm >/dev/null; then
+    return 0
+  fi
+  info "helm not found -- installing it"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    printf '   \033[2m+ curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash\033[0m\n'
+    return 0
+  fi
+  curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash \
+    || die "helm install failed"
+  hash -r
+}
+
 # ── Preflight ────────────────────────────────────────────────────────
 # Everything that can be known before touching the cluster is checked here,
 # so a missing password fails in two seconds rather than twenty minutes into
@@ -277,6 +507,11 @@ preflight() {
     info "no DNS is required or consulted -- nothing here resolves a name"
   else
     KEYCLOAK_HOST="keycloak.$DOMAIN"
+  fi
+
+  if [[ -z "$TLS_MODE" ]]; then
+    if [[ "$IP_MODE" == true ]]; then TLS_MODE=none; else TLS_MODE=acme; fi
+    info "TLS_MODE not set -- using $TLS_MODE"
   fi
 
   case "$TLS_MODE" in
@@ -476,6 +711,21 @@ INGRESS_HEADER_FLAGS=(
   --set-string controller.config.proxy-buffer-size=16k
 )
 
+# Single node: the controller listens on the node's own 80/443 directly.
+# hostPort (what this used to install) depends on DNAT rules that the CNI
+# writes once, when the pod starts -- stopping firewalld or restarting k3s
+# wipes them while the pod keeps running, and port 80 then answers nothing,
+# from outside AND from pods (BDP-DC-FR, 2026-12-17: browser 502, then
+# connection refused; IP-mode login cannot work). hostNetwork has no such
+# rules to lose. Recreate, because old and new pod cannot both hold port 80
+# on one node, so a rolling update would wait forever.
+INGRESS_HOSTNET_FLAGS=(
+  --set controller.hostNetwork=true
+  --set controller.hostPort.enabled=false
+  --set controller.dnsPolicy=ClusterFirstWithHostNet
+  --set controller.updateStrategy.type=Recreate
+)
+
 # A reused controller keeps whatever it was installed with. If it is the
 # ingress-nginx release this script (or the chart NOTES) creates, add the
 # header limits in place: same chart version, every other value kept.
@@ -495,14 +745,55 @@ ensure_ingress_header_limits() {
     -o jsonpath='{.data.large-client-header-buffers}' 2>/dev/null || true)"
   if [[ "$current" == "4 32k" ]]; then
     info "ingress-nginx header limits already set"
+  else
+    info "raising ingress-nginx header limits (chart $ver, other values kept)"
+    helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx >/dev/null 2>&1 || true
+    helm repo update ingress-nginx >/dev/null
+    run helm upgrade ingress-nginx ingress-nginx/ingress-nginx \
+      -n ingress-nginx --version "$ver" --reuse-values \
+      "${INGRESS_HEADER_FLAGS[@]}"
+  fi
+
+  ensure_ingress_hostnet "$ver"
+}
+
+# A single-node controller installed in hostPort mode by an earlier version
+# of this script loses its port-80 forwarding the first time firewalld stops
+# or k3s restarts (see INGRESS_HOSTNET_FLAGS). Switch it to the host network,
+# but ONLY when that has demonstrably happened: run on the node itself, the
+# controller Running, and the node IP still answering nothing on port 80. A
+# working hostPort install (kubeadm, no firewalld) is left exactly as it is.
+ensure_ingress_hostnet() {
+  local ver="$1" nodes hostnet node_ip code
+  nodes="$(kubectl get nodes --no-headers | wc -l | tr -d ' ')"
+  (( nodes == 1 )) || return 0
+
+  hostnet="$(kubectl get deploy -n ingress-nginx ingress-nginx-controller \
+    -o jsonpath='{.spec.template.spec.hostNetwork}' 2>/dev/null || true)"
+  [[ "$hostnet" == true ]] && { info "ingress-nginx is on the host network"; return 0; }
+
+  node_ip="$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true)"
+  [[ -n "$node_ip" ]] || return 0
+  # Only judgeable from the node itself: from a workstation, a refused port
+  # 80 says more about the network in between than about the controller.
+  [[ " $(hostname -I 2>/dev/null || true) " == *" $node_ip "* ]] || return 0
+  command -v curl >/dev/null || return 0
+
+  kubectl -n ingress-nginx rollout status deploy/ingress-nginx-controller --timeout=120s >/dev/null 2>&1 || true
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://$node_ip/" 2>/dev/null || true)"
+  if [[ -n "$code" && "$code" != 000 ]]; then
+    info "ingress answers on $node_ip:80 (HTTP $code) -- hostPort mode left as it is"
     return 0
   fi
-  info "raising ingress-nginx header limits (chart $ver, other values kept)"
+
+  info "ingress-nginx is Running but $node_ip:80 answers nothing -- its hostPort"
+  info "forwarding is gone. Moving it to the host network (chart $ver, values kept)"
   helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx >/dev/null 2>&1 || true
   helm repo update ingress-nginx >/dev/null
   run helm upgrade ingress-nginx ingress-nginx/ingress-nginx \
     -n ingress-nginx --version "$ver" --reuse-values \
-    "${INGRESS_HEADER_FLAGS[@]}"
+    "${INGRESS_HOSTNET_FLAGS[@]}"
+  run kubectl -n ingress-nginx rollout status deploy/ingress-nginx-controller --timeout=300s
 }
 
 install_ingress_nginx() {
@@ -517,10 +808,10 @@ install_ingress_nginx() {
     # the controller to the node's own 80/443 instead. A plain ClusterIP
     # install with no hostPort is unreachable from outside -- the failure mode
     # the doc warns about.
-    info "single node -- installing ingress-nginx in hostPort mode (80/443 on the node)"
+    info "single node -- installing ingress-nginx on the host network (80/443 on the node)"
     run helm install ingress-nginx ingress-nginx/ingress-nginx \
       -n ingress-nginx --create-namespace \
-      --set controller.hostPort.enabled=true \
+      "${INGRESS_HOSTNET_FLAGS[@]}" \
       --set controller.service.type=ClusterIP \
       "${INGRESS_HEADER_FLAGS[@]}"
   else
@@ -766,6 +1057,49 @@ step4b_crds() {
                                 "meta.helm.sh/release-namespace=$NAMESPACE" --overwrite >/dev/null
   done
   info "CRDs applied and adopted into release $RELEASE"
+}
+
+# ── Step 4b: KServe CRDs ─────────────────────────────────────────────
+# The chart ships the KServe CRDs (vendored kserve-crd subchart, as ordinary
+# templates) AND a ServingRuntime that uses them (templates/kserve-serving.yaml).
+# helm maps every object to an API type before creating anything, so on a
+# cluster without the CRDs a FIRST install fails outright: "no matches for
+# kind ServingRuntime in version serving.kserve.io/v1alpha1 -- ensure CRDs are
+# installed first" (BDP-DC-FR, 2026-12-17). Upgrades never hit it, because
+# the CRDs are there by then. Create them up front and hand them to the
+# release, exactly as step 4b does for cert-manager.
+step4b_kserve_crds() {
+  local sub="$CHART_DIR/charts/kserve-crd"
+  [[ -d "$sub" ]] || return 0
+  log "Step 4b - KServe CRDs"
+
+  if kubectl get crd servingruntimes.serving.kserve.io >/dev/null 2>&1; then
+    info "KServe CRDs already present"
+  elif [[ "$DRY_RUN" == 1 ]]; then
+    printf '   \033[2m+ helm template kserve-crd %s | kubectl apply --server-side -f -\033[0m\n' "$sub"
+  else
+    # --server-side: the InferenceService CRD is too large for client-side
+    # apply's last-applied annotation ("metadata.annotations: Too long").
+    helm template kserve-crd "$sub" | kubectl apply --server-side -f - >/dev/null \
+      || die "could not create the KServe CRDs from $sub"
+    info "KServe CRDs created"
+  fi
+
+  local crd owner
+  for crd in $(kubectl get crd -o name 2>/dev/null | grep '\.serving\.kserve\.io$' || true); do
+    owner="$(kubectl get "$crd" -o jsonpath='{.metadata.annotations.meta\.helm\.sh/release-name}' 2>/dev/null || true)"
+    if [[ -n "$owner" && "$owner" != "$RELEASE" ]]; then
+      # Owned by another release (a catalogue kserve-crd install): taking it
+      # over would make that release's next upgrade or uninstall fight ours.
+      warn "$crd belongs to helm release '$owner' -- leaving it; the install will
+   refuse it. Either uninstall that release or set kserve-crd.enabled=false."
+      continue
+    fi
+    run kubectl label    "$crd" app.kubernetes.io/managed-by=Helm --overwrite >/dev/null
+    run kubectl annotate "$crd" "meta.helm.sh/release-name=$RELEASE" \
+                                "meta.helm.sh/release-namespace=$NAMESPACE" --overwrite >/dev/null
+  done
+  info "KServe CRDs adopted into release $RELEASE"
 }
 
 # ── Step 4c: install ─────────────────────────────────────────────────
@@ -1500,6 +1834,7 @@ configure_mail() {
 }
 
 main() {
+  bootstrap_node
   preflight
   step0_untaint
   step1_storage
@@ -1507,6 +1842,7 @@ main() {
   step3_dns
   step4a_registry
   step4b_crds
+  step4b_kserve_crds
   step4c_install
   wait_for_pods
   step5_certificate
