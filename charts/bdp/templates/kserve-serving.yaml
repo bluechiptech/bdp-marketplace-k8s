@@ -91,7 +91,15 @@ metadata:
     kubernetes.io/service-account.name: {{ $sa }}
 type: kubernetes.io/service-account-token
 {{- with .Values.kserveServing.mlflowPy311Runtime }}
-{{- if .enabled }}
+{{- /*
+  Rendered only once the ServingRuntime CRD is known to the API server. The
+  kserve-crd subchart ships its CRDs as plain templates, so on a first install
+  they are not registered when helm builds the manifest and the whole install
+  fails with "no matches for kind ServingRuntime". setup-existing-k8s.sh
+  pre-applies the CRDs (step 4b) so a scripted install still gets the runtime
+  on the first pass; a bare `helm install` gets it on the next upgrade.
+*/}}
+{{- if and .enabled ($.Capabilities.APIVersions.Has "serving.kserve.io/v1alpha1/ServingRuntime") }}
 ---
 {{- /*
   Python 3.11 MLServer runtime for MLflow models (AI team, 2026-12-09).
