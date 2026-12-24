@@ -47,3 +47,14 @@ tools/nginx-unprivileged:1.29-alpine         docker.io/nginxinc/nginx-unprivileg
 tools/memcached:1.6.39-alpine                docker.io/library/memcached:1.6.39-alpine
 tools/memcached-exporter:v0.15.4             quay.io/prometheus/memcached-exporter:v0.15.4
 tools/alloy:v1.18.0                          docker.io/grafana/alloy:v1.18.0
+# Catalogue tools whose images bdp-service-manager takes from the platform
+# registry when global.airgapRegistry is set (ClickhouseValues, FeastValues,
+# DoclingValues, and ExtraManifests for KServe's models web app). Tags are the
+# ones their charts ask for: clickhouse 9.4.4, feast 0.65.0, docling 1.0.0.
+# Not in the ACR until `mirror-tools.sh --from-upstream --missing-only <acr>`
+# has run once; release.sh runs it.
+tools/bitnamilegacy/clickhouse:25.7.5-debian-12-r0          docker.io/bitnamilegacy/clickhouse:25.7.5-debian-12-r0
+tools/bitnamilegacy/clickhouse-keeper:25.7.5-debian-12-r0   docker.io/bitnamilegacy/clickhouse-keeper:25.7.5-debian-12-r0
+tools/feature-server:0.65.0                  quay.io/feastdev/feature-server:0.65.0
+tools/models-web-app:v0.13.0                 docker.io/kserve/models-web-app:v0.13.0
+tools/docling-serve-cpu:v1.40.0              quay.io/docling-project/docling-serve-cpu:v1.40.0

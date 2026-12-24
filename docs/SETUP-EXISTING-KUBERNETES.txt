@@ -17,7 +17,7 @@ WHAT YOU NEED BEFORE STARTING
 - pull credentials for the vendor registry (step 4a)
 
 --------------------------------------------------------------------
-STEP 0 — SINGLE-NODE CLUSTERS ONLY
+STEP 0 — CONTROL-PLANE NODE AND POD LIMIT
 --------------------------------------------------------------------
 kubeadm taints the control plane so ordinary workloads won't schedule
 on it. On a single-node cluster nothing would ever start. Check and
@@ -26,6 +26,14 @@ remove it:
     kubectl describe node | grep -i taint
     # if it shows node-role.kubernetes.io/control-plane:NoSchedule:
     kubectl taint nodes --all node-role.kubernetes.io/control-plane-
+
+setup-existing-k8s.sh does this by itself on a single node. With more
+nodes it leaves the control plane reserved as long as the OTHER nodes
+have room for BDP and its tools (~200 pod slots). When they do not
+(MTN: two nodes, but tools could use only one, and it filled up at 110
+pods) it opens the control-plane node as well and says so.
+BDP_UNTAINT_CONTROL_PLANE=false keeps it reserved whatever the count;
+BDP_UNTAINT_CONTROL_PLANE=true opens it whatever the count.
 
 Also size-check the node: the platform (postgres, redis, keycloak,
 22 services at 512Mi requests each, UI, prometheus, loki) fits on
@@ -46,7 +54,7 @@ max-pods pods (default 110 on k3s, kubeadm and RKE2). BDP itself is
 
     kubectl get nodes -o custom-columns=NODE:.metadata.name,MAXPODS:.status.capacity.pods
 
-Below ~200 on a single node, raise it (one-time node setting).
+Below ~200 in total on the nodes that accept tools, raise it (one-time node setting).
 k3s — /etc/rancher/k3s/config.yaml (create it if missing):
 
     kubelet-arg:
@@ -57,7 +65,19 @@ k3s — /etc/rancher/k3s/config.yaml (create it if missing):
 
 Do not go above ~250 on k3s: each node gets a /24 pod network (254
 addresses). kubeadm: set maxPods in /var/lib/kubelet/config.yaml and
-restart kubelet. setup-existing-k8s.sh warns when the limit is low.
+restart kubelet.
+
+What setup-existing-k8s.sh does about it:
+  - On the k3s node it is run on, it raises the limit itself (a drop-in
+    at /etc/rancher/k3s/config.yaml.d/90-bdp-max-pods.yaml, then a k3s
+    restart) when the cluster is below ~200 slots. Other nodes, and
+    kubeadm/RKE2 nodes, it cannot change: it names them and prints the
+    setting above.
+  - A FIRST install is refused when fewer than 50 slots are free
+    (BDP_POD_SLOTS_PLATFORM; 0 disables), instead of timing out half an
+    hour later with pods Pending.
+  - A FIRST install is refused when no node has 40 GiB of disk free
+    (BDP_MIN_FREE_DISK_GB; 0 disables), and it warns below 100 GiB.
 
 --------------------------------------------------------------------
 STEP 1 — CHECK STORAGE
@@ -441,6 +461,14 @@ Dashboard -> License -> Activate License: upload (or paste) your
 license.key file, click Activate. The card shows organization, tier,
 expiry date and a green ACTIVE badge. Until this is done,
 billing.mode=byol intentionally blocks provisioning of data tools.
+
+To have it done during the install instead, give the script the file:
+
+    BDP_LICENSE_FILE=/path/to/license.key ./scripts/setup-existing-k8s.sh
+
+It is stored as the bdp-license secret and loaded when the licence
+manager starts; a later run with a different file restarts that one
+service to load the new one.
 
 Renewal / tier upgrade: same flow with the new license.key file.
 

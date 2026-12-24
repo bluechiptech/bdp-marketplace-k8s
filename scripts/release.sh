@@ -5,6 +5,9 @@
 #      images/build-all.sh, exactly the documented marketplace procedure)
 #   2. record the pushed digests
 #   3. (--pin) pin those digests into charts/bdp/values.yaml + bump bdpImageTag
+#   3b. copy any tools/* image that images/tools-manifest.txt lists but the
+#      ACR does not hold yet in from its public upstream (never touches one
+#      that is already there)
 #   4. crane cp every platform image, the mirrored bitnami trio and the
 #      tools/* images to the second registry (digest-preserving, so ONE set of
 #      digest pins is valid in ACR, GHCR and every air-gapped mirror)
@@ -113,6 +116,13 @@ if [ "$PIN" = 1 ]; then
   log "Step 3: pin digests into charts/bdp/values.yaml"
   "$HERE/pin-digests.sh" "$RELDIR/digests.txt" "$VERSION"
 fi
+
+log "Step 3b: bring tools/* images the manifest lists but $ACR lacks in from upstream"
+# Not fatal by itself: a release of the platform images must not wait on a
+# public registry. Step 4c still stops the release if it is asked to mirror an
+# image that is not there.
+"$HERE/mirror-tools.sh" --from-upstream --missing-only "$ACR" \
+  || echo "WARNING: some tools/* images are still missing from $ACR (see above); the tools that use them cannot be installed where global.airgapRegistry points at it." >&2
 
 if [ "$SKIP_GHCR" = 0 ]; then
   log "Step 4a: copy platform images $ACR -> $GHCR (digest-preserving)"
