@@ -14,5 +14,16 @@ feast:0.65.0
 iceberg:0.4.4
 observability:1.0.5
 clickhouse:9.4.4
-nifi:1.2.0-bdp.2
+nifi:1.2.0-bdp.3
+# Upstream chart, unmodified: its public download (archive.apache.org) is blocked
+# on customer networks. Must be pushed before the next release.sh run.
+airflow:1.13.0
+# BDP-owned charts the descriptors install straight from the ACR.
+bdp-observability:1.0.5
+debezium:1.0.0
+docling:1.0.0
+pgvector:1.0.0
+ranger:1.0.0-bdp.3
+seatunnel:3.1.0-bdp.1
+trustyai:1.38.1
 api-gateway:1.0.0

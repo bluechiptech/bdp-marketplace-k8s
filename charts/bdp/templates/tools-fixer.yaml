@@ -70,6 +70,44 @@ metadata:
 roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: bdp-tools-fixer }
 subjects:
   - { kind: ServiceAccount, name: bdp-tools-fixer, namespace: {{ .Release.Namespace }} }
+{{- if .Values.kserveServing.enabled }}
+---
+{{- /* The model-serving namespace (templates/kserve-serving.yaml). Models are
+       deployed there, not in the tools namespace, and it needs the same three
+       things a tool does: the registry pull secret, the account models run
+       as, and that account's MinIO credentials. Nothing created them, so a
+       deployed model sat in ImagePullBackOff or failed to fetch its
+       artefacts. Task 6 of the script keeps them in place; this is the least
+       it needs to do so. */}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: bdp-tools-fixer
+  namespace: {{ .Values.kserveServing.namespace }}
+  labels:
+    app.kubernetes.io/part-of: bdp
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, patch]
+  - apiGroups: [""]
+    resources: [serviceaccounts]
+    verbs: [get, list, create, patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bdp-tools-fixer
+  namespace: {{ .Values.kserveServing.namespace }}
+  labels:
+    app.kubernetes.io/part-of: bdp
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: bdp-tools-fixer }
+subjects:
+  - { kind: ServiceAccount, name: bdp-tools-fixer, namespace: {{ .Release.Namespace }} }
+{{- end }}
 ---
 apiVersion: batch/v1
 kind: CronJob
@@ -112,6 +150,7 @@ spec:
               env:
                 - { name: TOOLS_NS, value: {{ $ns | quote }} }
                 - { name: PULL_SECRET, value: {{ $pullSecret | quote }} }
+                - { name: PULL_SECRET_ALIASES, value: {{ join " " .Values.toolsFixer.pullSecretAliases | quote }} }
                 - { name: REWRITES, value: {{ .Values.toolsFixer.imageRewrites | toJson | quote }} }
                 - { name: MINIO_POD_LABEL, value: {{ .Values.toolsFixer.minio.podLabel | quote }} }
                 - { name: MINIO_ENDPOINT, value: "http://minio.{{ $ns }}.svc.cluster.local:9000" }
@@ -120,6 +159,9 @@ spec:
                 - { name: LK_WAREHOUSE, value: {{ .Values.toolsFixer.lakekeeper.warehouse | quote }} }
                 - { name: LK_BUCKET, value: {{ .Values.toolsFixer.lakekeeper.bucket | quote }} }
                 - { name: KC_URL, value: {{ include "bdp.keycloakInternalUrl" . | quote }} }
+                {{- if .Values.kserveServing.enabled }}
+                - { name: SERVING_NS, value: {{ .Values.kserveServing.namespace | quote }} }
+                {{- end }}
                 - name: MINIO_ACCESS_KEY
                   valueFrom:
                     secretKeyRef: { name: bdp-platform-secrets, key: minio-access-key }

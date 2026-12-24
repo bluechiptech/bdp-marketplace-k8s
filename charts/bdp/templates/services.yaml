@@ -87,6 +87,24 @@ spec:
             - name: BDP_LOKI_URL
               value: "http://bdp-observability-loki:3100"
             {{- end }}
+            {{- /* The registry pull secret a tool install copies into the
+            namespace it installs to, and names on the ServiceAccounts there
+            (RegistryPullSecrets). Pull secrets are namespace-scoped and this
+            one lives beside the platform; until now only the tools-fixer
+            CronJob carried it across, up to two minutes after the pods had
+            already failed to pull -- and not at all when the CronJob could
+            not run. Same secret and aliases the CronJob uses, so the two
+            agree. Unset (no imagePullSecrets) turns the step off. */}}
+            {{- with $root.Values.global.imagePullSecrets }}
+            - name: BDP_IMAGE_PULL_SECRETS
+              value: {{ (first .).name | quote }}
+            {{- end }}
+            {{- with $root.Values.toolsFixer.pullSecretAliases }}
+            - name: BDP_IMAGE_PULL_SECRET_ALIASES
+              value: {{ join "," . | quote }}
+            {{- end }}
+            - name: BDP_PLATFORM_NAMESPACE
+              value: {{ $root.Release.Namespace | quote }}
             {{- end }}
             {{- /* BYOL: point license-manager at the mounted vendor-signed
             license file and turn on signed enforcement (licenses can then
@@ -378,9 +396,16 @@ rules:
          load-bearing. patch/update on deployments is already granted
          cluster-wide; PVCs get all three verbs because server-side apply
          PATCHes on re-reconcile. */}}
+  {{- /* delete: uninstalling a tool without "keep data" removes the volumes
+         Helm leaves behind (ServiceVolumes.discard). The verb was missing, so
+         every one of those deletes was refused and logged as a warning: the
+         volumes stayed, and the next install of the same tool adopted old
+         data under freshly generated credentials (Kafka's SCRAM store, MinIO's
+         root user). A reinstall after a failed first attempt is the usual way
+         to hit it. */}}
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
-    verbs: [create, update, patch]
+    verbs: [create, update, patch, delete]
   - apiGroups: [apps]
     resources: [deployments]
     verbs: [create]
@@ -403,9 +428,13 @@ rules:
     resources: [pods/exec, pods/portforward]
     verbs: [get, create]
   {{- /* KServe's extra manifest creates ServiceAccount kserve-models-web-app. */}}
+  {{- /* list: at install time service-manager names the registry pull secret
+         on every ServiceAccount in this namespace (RegistryPullSecrets), so
+         a tool's pods can pull without waiting for the tools-fixer CronJob.
+         Without list it falls back to the accounts running pods use. */}}
   - apiGroups: [""]
     resources: [serviceaccounts]
-    verbs: [get, create, update, patch, delete]
+    verbs: [get, list, create, update, patch, delete]
   {{- /* CassandraPostInstall server-side applies (= PATCH) the
          K8ssandraCluster, waits on the operator's CassandraDatacenter and
          deletes the cluster on uninstall. Missing on bdp47 (2026-11-28):

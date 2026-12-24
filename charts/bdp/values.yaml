@@ -776,6 +776,10 @@ keycloakAuthz:
 toolsFixer:
   enabled: true
   schedule: "*/2 * * * *"
+  # Other names under which tool charts look for the registry pull secret. Each
+  # is created in the tools namespace with the same credentials.
+  pullSecretAliases:
+    - bdp-airgap-registry
   # image prefix -> replacement. Matched only up to ":" or "@", so the tag or
   # digest is kept -- the mirror must carry the same tags (it does for MinIO
   # chart 5.2.0's defaults).

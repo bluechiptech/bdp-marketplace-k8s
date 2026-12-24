@@ -8,9 +8,18 @@
 # inspects the cluster before it acts, so a second run is a no-op (or a helm
 # upgrade) rather than a second install.
 #
-# One thing it deliberately does NOT do, because it is not setup:
-#   - step 7, activating the license (browser: Dashboard -> License)
+# One thing it does only when asked, because it needs the customer's file:
+#   - step 7, activating the license. Set BDP_LICENSE_FILE to the signed
+#     license.key and it is loaded during the install; otherwise it is done
+#     in the browser afterwards (Dashboard -> License).
 #   (step 8b, TLS for provisioned tool UIs, is now automatic -- see the doc.)
+#
+# Beyond installing, it checks what catalogue tools will need later and fixes
+# what it can reach: pod slots (raises this k3s node's limit, opens the
+# control-plane node when the workers are too small), free disk, the wildcard
+# DNS record, the registry pull secret in the tools namespace, and -- from a
+# pod on every node -- that the node can pull from the registry, reach
+# Keycloak and reach the hosts tools download from (step 5e).
 #
 # Run on a bare Linux VM (RHEL 9 / Ubuntu) it first creates the cluster
 # itself -- single-node k3s plus the host fixes k3s needs (step -1, see
@@ -123,9 +132,50 @@ REPO_URL="${BDP_REPO_URL:-https://github.com/bluechiptech/bdp-marketplace-k8s.gi
 REPO_DIR="${BDP_REPO_DIR:-$HOME/bdp-marketplace-k8s}"
 REPO_REF="${BDP_REPO_REF:-}"   # branch or tag; empty = the default branch
 
+# auto | true | false. kubeadm reserves the control-plane node: no BDP pod or
+# tool may run there. "auto" opens it on a single-node cluster, where nothing
+# could start otherwise, and leaves it reserved on a larger one. "true" opens it
+# there too, which adds that node's pod slots (110 by default) for tools.
+UNTAINT_CONTROL_PLANE="${BDP_UNTAINT_CONTROL_PLANE:-auto}"
+
 NAMESPACE="${BDP_NAMESPACE:-bdp}"
 RELEASE="${BDP_RELEASE:-bdp}"
 PULL_SECRET="${BDP_PULL_SECRET:-bdp-registry-cred}"
+
+# Where catalogue tools are installed from the UI (the chart's
+# global.toolsNamespace). Pull secrets are per namespace, so the registry
+# secret is created here too (step 4d) -- tools installed before anything had
+# copied it across sat in ImagePullBackOff (MTN, 2026-12-22).
+TOOLS_NAMESPACE="${BDP_TOOLS_NAMESPACE:-bdp-services}"
+# Other names tool charts look for the same credentials under (the chart's
+# toolsFixer.pullSecretAliases). Space-separated.
+TOOL_PULL_SECRET_ALIASES="${BDP_TOOL_PULL_SECRET_ALIASES:-bdp-airgap-registry}"
+
+# Optional: path to the vendor-signed license.key. Given here, the licence is
+# in place before the platform starts and nobody has to upload it in the UI
+# before the first tool can be installed (billing.mode=byol blocks that until
+# a licence is active). Leave empty to activate it in the UI as before.
+LICENSE_FILE="${BDP_LICENSE_FILE:-}"
+LICENSE_SECRET="${BDP_LICENSE_SECRET:-bdp-license}"
+
+# A FRESH install is refused when fewer pod slots than this are free on the
+# nodes that accept ordinary pods: the platform alone is ~45 pods, and past
+# the limit they sit Pending ("Too many pods") until the wait below times out
+# half an hour later. 0 turns the refusal off (the warnings stay).
+POD_SLOTS_PLATFORM="${BDP_POD_SLOTS_PLATFORM:-50}"
+
+# A FRESH install is refused when no node has this much disk free (GiB). The
+# platform claims 60 Gi of volumes and pulls ~25 GB of images; a node that
+# runs out evicts pods, which looks like random crashes. 0 turns it off.
+MIN_FREE_DISK_GB="${BDP_MIN_FREE_DISK_GB:-40}"
+
+# Hosts that catalogue tools download from when they are installed or first
+# run: images that are not in the vendor registry, Maven and PyPI packages,
+# chart sources. Step 5e tries each one from a pod on every node and names the
+# ones that are blocked, so a firewall rule is found now and not as a tool
+# stuck in ImagePullBackOff later. The vendor registry is always tried.
+# Space-separated; set to an empty string to skip the public ones.
+EGRESS_HOSTS="${BDP_EGRESS_HOSTS-registry-1.docker.io quay.io ghcr.io public.ecr.aws repo1.maven.org pypi.org files.pythonhosted.org github.com}"
 
 # ── Post-install notification (step 6b) ──────────────────────────────
 # Who gets the sign-in mail once the install succeeds. EMPTY = the feature
@@ -408,6 +458,15 @@ write-kubeconfig-mode: \"0644\""
 }
 
 host_firewall() {
+  # ufw (Ubuntu) is reported, never changed: unlike firewalld it does not
+  # break pod traffic by default, but it does close the NodePort range that
+  # tool UIs are published on in IP mode.
+  if command -v ufw >/dev/null 2>&1 && $SUDO ufw status 2>/dev/null | grep -q '^Status: active'; then
+    warn "ufw is active on this node. Tool UIs in IP mode are served on NodePorts, and
+   the platform on 80/443; open them to the people who need them:
+     sudo ufw allow 80,443/tcp
+     sudo ufw allow 30000:32767/tcp"
+  fi
   systemctl is-active --quiet firewalld 2>/dev/null || { info "firewalld not running"; return 0; }
 
   if [[ "$DISABLE_FIREWALLD" != true ]]; then
@@ -540,7 +599,18 @@ preflight() {
     *) die "TLS_MODE must be acme, existing or none (got: $TLS_MODE)" ;;
   esac
 
-  check_pod_slots
+  case "$UNTAINT_CONTROL_PLANE" in auto|true|false) ;;
+    *) die "BDP_UNTAINT_CONTROL_PLANE must be auto, true or false (got: $UNTAINT_CONTROL_PLANE)" ;;
+  esac
+
+  if [[ -n "$LICENSE_FILE" ]]; then
+    [[ -s "$LICENSE_FILE" ]] || die "BDP_LICENSE_FILE=$LICENSE_FILE does not exist or is empty"
+    [[ "$BILLING_MODE" == byol ]] \
+      || warn "BDP_LICENSE_FILE is set but billing.mode=$BILLING_MODE does not use a licence file -- ignoring it"
+  fi
+  [[ "$POD_SLOTS_PLATFORM" =~ ^[0-9]+$ ]] || die "BDP_POD_SLOTS_PLATFORM must be a number (got: $POD_SLOTS_PLATFORM)"
+  [[ "$MIN_FREE_DISK_GB" =~ ^[0-9]+$ ]]   || die "BDP_MIN_FREE_DISK_GB must be a number (got: $MIN_FREE_DISK_GB)"
+
   ensure_chart
 }
 
@@ -551,30 +621,213 @@ preflight() {
 # Pending with "0/1 nodes are available: 1 Too many pods" while the node had
 # 86% of its CPU free. Warn only -- raising max-pods is a node setting this
 # script does not own (see docs/SETUP-EXISTING-KUBERNETES.txt, STEP 0).
+#
+# Only nodes that accept ordinary pods count. MTN (2026-12-22) had two nodes and
+# "220 slots", but one was the tainted control plane: the other filled up at 110
+# and nothing had said so. Runs after step 0, which may open that node.
 POD_SLOTS_WANTED="${POD_SLOTS_WANTED:-200}"
+
+# Filled by count_pod_slots. POD_SLOTS_USABLE is "name<TAB>slots" per node
+# that accepts ordinary pods; later steps reuse it as the list of nodes tools
+# can land on.
+POD_SLOTS_USABLE=""
+POD_SLOTS_RESERVED=""
+POD_SLOTS_CAP=0
+POD_SLOTS_USED=0
+count_pod_slots() {
+  local nodes
+  nodes="$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.allocatable.pods}{"\t"}{.spec.unschedulable}{"\t"}{.spec.taints[*].effect}{"\n"}{end}' 2>/dev/null || true)"
+  # The leading "(^| )" keeps PreferNoSchedule, which is only a preference.
+  POD_SLOTS_USABLE="$(awk -F'\t' '$1 != "" && $3 != "true" && $4 !~ /(^| )No(Schedule|Execute)( |$)/ {print $1 "\t" $2}' <<<"$nodes")"
+  POD_SLOTS_RESERVED="$(awk -F'\t' '$1 != "" && ($3 == "true" || $4 ~ /(^| )No(Schedule|Execute)( |$)/) {printf "%s%s", s, $1; s=" "}' <<<"$nodes")"
+  POD_SLOTS_CAP="$(awk -F'\t' '{s+=$2} END {print s+0}' <<<"$POD_SLOTS_USABLE")"
+  POD_SLOTS_USED="$(kubectl get pods -A --no-headers -o custom-columns=NODE:.spec.nodeName \
+      --field-selector=spec.nodeName!=,status.phase!=Succeeded,status.phase!=Failed 2>/dev/null \
+    | awk 'NR==FNR {split($0, f, "\t"); ok[f[1]]=1; next} ($1 in ok) {n++} END {print n+0}' <(echo "$POD_SLOTS_USABLE") - || true)"
+  POD_SLOTS_USED="${POD_SLOTS_USED:-0}"
+}
+
+# Raises the kubelet's pod limit on THIS node, when it is a k3s node this
+# script is allowed to administer (the same test as the host fixes in step -1).
+# Written as a drop-in so the operator's own config.yaml is never edited; the
+# "+" appends to any kubelet-arg list already there instead of replacing it.
+# Other nodes of a multi-node cluster keep their own limit -- those are named
+# in the warning below, because nothing run from here can change them.
+# Returns 0 only when the limit was changed.
+raise_local_max_pods() {
+  [[ "$BOOTSTRAP" != false && "$(uname -s)" == Linux ]] || return 1
+  local unit=""
+  if systemctl cat k3s.service >/dev/null 2>&1; then unit=k3s
+  elif systemctl cat k3s-agent.service >/dev/null 2>&1; then unit=k3s-agent
+  else return 1
+  fi
+
+  local me row cur
+  me="$(hostname 2>/dev/null || true)"
+  row="$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.allocatable.pods}{"\n"}{end}' 2>/dev/null \
+    | awk -F'\t' -v h="$me" 'BEGIN {h = tolower(h); s = h; sub(/[.].*/, "", s)}
+        {n = tolower($1); m = n; sub(/[.].*/, "", m)}
+        n == h || m == s {print $1 "\t" $2; exit}' || true)"
+  [[ -n "$row" ]] || return 1
+  cur="${row#*$'\t'}"
+  [[ "$cur" =~ ^[0-9]+$ ]] || return 1
+  (( cur < K3S_MAX_PODS )) || return 1
+
+  local sudo_cmd="$SUDO"
+  if (( EUID != 0 )) && [[ -z "$sudo_cmd" ]]; then
+    command -v sudo >/dev/null || return 1
+    sudo_cmd=sudo
+  fi
+  if $sudo_cmd grep -rqs 'max-pods' /etc/rancher/k3s/config.yaml /etc/rancher/k3s/config.yaml.d 2>/dev/null; then
+    warn "this node allows $cur pods and its k3s configuration already sets max-pods --
+   leaving it as it is. Raise that value to $K3S_MAX_PODS and restart $unit to add pod slots."
+    return 1
+  fi
+
+  info "raising this node's pod limit from $cur to $K3S_MAX_PODS (kubelet max-pods) and restarting $unit"
+  info "running pods keep running through the restart; the API is away for a few seconds"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    printf '   \033[2m+ write /etc/rancher/k3s/config.yaml.d/90-bdp-max-pods.yaml; systemctl restart %s\033[0m\n' "$unit"
+    return 1
+  fi
+  $sudo_cmd mkdir -p /etc/rancher/k3s/config.yaml.d
+  printf '%s\n' "# Written by setup-existing-k8s.sh: BDP plus a handful of tools needs more" \
+                "# than the default 110 pods per node." \
+                "kubelet-arg+:" \
+                "  - \"max-pods=$K3S_MAX_PODS\"" \
+    | $sudo_cmd tee /etc/rancher/k3s/config.yaml.d/90-bdp-max-pods.yaml >/dev/null
+  if ! $sudo_cmd systemctl restart "$unit"; then
+    # Put it back exactly as it was: a node that will not start is far worse
+    # than one with too few pod slots.
+    warn "$unit did not restart with the new pod limit -- removing it again and restarting"
+    $sudo_cmd rm -f /etc/rancher/k3s/config.yaml.d/90-bdp-max-pods.yaml
+    $sudo_cmd systemctl restart "$unit" || true
+    return 1
+  fi
+
+  local i now
+  for i in $(seq 1 60); do
+    now="$(kubectl get node "${row%%$'\t'*}" -o jsonpath='{.status.allocatable.pods}' 2>/dev/null || true)"
+    if [[ "$now" =~ ^[0-9]+$ ]] && (( now >= K3S_MAX_PODS )); then break; fi
+    sleep 3
+  done
+  kubectl wait --for=condition=Ready "node/${row%%$'\t'*}" --timeout=180s >/dev/null 2>&1 || true
+  if [[ "$now" =~ ^[0-9]+$ ]] && (( now >= K3S_MAX_PODS )); then
+    info "this node now allows $now pods"
+    return 0
+  fi
+  warn "restarted $unit but the node still reports ${now:-?} pods -- check: sudo journalctl -u $unit -n 50"
+  return 1
+}
+
 check_pod_slots() {
-  local cap used free
-  cap="$(kubectl get nodes -o jsonpath='{range .items[*]}{.status.capacity.pods}{"\n"}{end}' 2>/dev/null \
-    | awk '{s+=$1} END {print s+0}')"
-  used="$(kubectl get pods -A --no-headers \
-    --field-selector=spec.nodeName!=,status.phase!=Succeeded,status.phase!=Failed 2>/dev/null | wc -l)"
-  if [[ -z "$cap" || "$cap" == 0 ]]; then
-    warn "could not read node pod capacity -- skipping the pod-slot check"
+  local free
+  count_pod_slots
+  if [[ "$POD_SLOTS_CAP" == 0 ]]; then
+    warn "no node that accepts ordinary pods was found${POD_SLOTS_RESERVED:+ (reserved: $POD_SLOTS_RESERVED)} -- skipping the pod-slot check"
     return
   fi
-  free=$(( cap - used ))
-  info "pod slots: $used used of $cap (all nodes), $free free"
-  if (( cap < POD_SLOTS_WANTED )); then
-    warn "the cluster allows only $cap pods in total (max-pods per node). BDP plus a
+
+  # Too few slots is fixed here where it can be, instead of only described:
+  # first this node's own limit, then the control-plane node kubeadm reserves.
+  if (( POD_SLOTS_CAP < POD_SLOTS_WANTED )); then
+    if raise_local_max_pods; then count_pod_slots; fi
+  fi
+  if (( POD_SLOTS_CAP < POD_SLOTS_WANTED )) && [[ "$UNTAINT_CONTROL_PLANE" == auto ]] \
+       && kubectl get nodes -o jsonpath='{.items[*].spec.taints[*].key}' 2>/dev/null \
+            | grep -q 'node-role.kubernetes.io/control-plane'; then
+    info "only $POD_SLOTS_CAP pod slots on the worker nodes, and BDP with a handful of tools needs ~$POD_SLOTS_WANTED"
+    info "opening the control-plane node to ordinary pods as well (BDP_UNTAINT_CONTROL_PLANE=false keeps it reserved)"
+    run kubectl taint nodes --all node-role.kubernetes.io/control-plane- || true
+    count_pod_slots
+  fi
+
+  free=$(( POD_SLOTS_CAP - POD_SLOTS_USED ))
+  info "pod slots: $POD_SLOTS_USED used of $POD_SLOTS_CAP on nodes that accept tools, $free free"
+  if [[ -n "$POD_SLOTS_RESERVED" ]] && (( POD_SLOTS_CAP < POD_SLOTS_WANTED )); then
+    warn "reserved, so not available to BDP or its tools: $POD_SLOTS_RESERVED
+       To use the control-plane node as well, re-run with BDP_UNTAINT_CONTROL_PLANE=true, or:
+         kubectl taint nodes <node> node-role.kubernetes.io/control-plane:NoSchedule-"
+  fi
+  if (( POD_SLOTS_CAP < POD_SLOTS_WANTED )); then
+    warn "the cluster allows only $POD_SLOTS_CAP pods in total (max-pods per node). BDP plus a
        handful of catalogue tools needs ~${POD_SLOTS_WANTED}; past the limit new pods stay
        Pending with \"Too many pods\". Raise the kubelet's max-pods (k3s: add
          kubelet-arg:
            - \"max-pods=250\"
-       to /etc/rancher/k3s/config.yaml, then: sudo systemctl restart k3s)
+       to /etc/rancher/k3s/config.yaml, then: sudo systemctl restart k3s;
+       kubeadm: set
+         maxPods: 250
+       in /var/lib/kubelet/config.yaml on each node, then: sudo systemctl restart kubelet.
+       With a /24 pod range per node, the default, do not go above 250), or add a node
        -- see docs/SETUP-EXISTING-KUBERNETES.txt, STEP 0."
+  fi
+
+  # A first install into a cluster that cannot hold the platform is stopped
+  # here, in seconds, rather than left to time out with half its pods Pending.
+  # An upgrade is let through: its pods are already among the ones counted.
+  if (( POD_SLOTS_PLATFORM > 0 && free < POD_SLOTS_PLATFORM )) \
+       && ! helm status "$RELEASE" -n "$NAMESPACE" >/dev/null 2>&1; then
+    if [[ "$DRY_RUN" == 1 ]]; then
+      warn "only $free pod slots are free and the platform needs ~$POD_SLOTS_PLATFORM -- a real run stops here"
+    else
+      die "only $free pod slots are free on the nodes that accept pods, and the platform
+       itself needs ~$POD_SLOTS_PLATFORM. Its pods would sit Pending (\"Too many pods\").
+       Raise max-pods or add a node as described above, then re-run.
+       (BDP_POD_SLOTS_PLATFORM=0 skips this check.)"
+    fi
   fi
   if (( free < 30 )); then
     warn "only $free free pod slots -- installing tools or upgrading may leave pods Pending (\"Too many pods\")"
+  fi
+}
+
+# Free disk on the nodes that accept pods, read from each kubelet's own
+# summary -- the Node object only carries the size of the disk, not what is
+# left of it. Fail-soft: a cluster that will not answer (no nodes/proxy
+# permission, a managed control plane) is skipped, not refused.
+check_disk() {
+  (( MIN_FREE_DISK_GB > 0 )) || return 0
+  [[ -n "$POD_SLOTS_USABLE" ]] || return 0
+
+  local node raw avail gb best=-1 low="" pressure
+  while IFS=$'\t' read -r node _; do
+    [[ -n "$node" ]] || continue
+    raw="$(kubectl get --raw "/api/v1/nodes/$node/proxy/stats/summary" 2>/dev/null </dev/null | tr -d ' \n\t' || true)"
+    # The first "fs" object is the node's own filesystem (the per-container
+    # ones are called rootfs/logs, the image store imageFs).
+    avail="$(grep -o '"fs":{[^}]*}' <<<"$raw" | head -1 | grep -o '"availableBytes":[0-9]*' | cut -d: -f2 || true)"
+    [[ "$avail" =~ ^[0-9]+$ ]] || continue
+    gb=$(( avail / 1073741824 ))
+    info "node $node: $gb GiB of disk free"
+    if (( gb > best )); then best=$gb; fi
+    if (( gb < 100 )); then low+=" $node(${gb}Gi)"; fi
+  done <<<"$POD_SLOTS_USABLE"
+
+  pressure="$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{range .status.conditions[?(@.type=="DiskPressure")]}{.status}{end}{"\n"}{end}' 2>/dev/null \
+    | awk -F'\t' '$2 == "True" {printf "%s%s", s, $1; s=" "}' || true)"
+  if [[ -n "$pressure" ]]; then
+    warn "these nodes report DiskPressure, and evict pods until space is freed: $pressure"
+  fi
+
+  if (( best < 0 )); then
+    info "free disk could not be read from the kubelets -- skipping the disk check"
+    return 0
+  fi
+  if (( best < MIN_FREE_DISK_GB )) && ! helm status "$RELEASE" -n "$NAMESPACE" >/dev/null 2>&1; then
+    if [[ "$DRY_RUN" == 1 ]]; then
+      warn "no node has $MIN_FREE_DISK_GB GiB of disk free (the most is $best) -- a real run stops here"
+    else
+      die "no node has $MIN_FREE_DISK_GB GiB of disk free (the most is $best GiB). The platform
+       claims 60 Gi of volumes and pulls ~25 GB of images before any tool is added;
+       a node that fills up evicts pods. Free or add disk, then re-run.
+       (BDP_MIN_FREE_DISK_GB=0 skips this check.)"
+    fi
+  fi
+  if [[ -n "$low" ]]; then
+    warn "less than 100 GiB of disk free on:$low
+       Enough for the platform; each data tool adds its images and volumes (10-50 Gi
+       apiece). Watch it, or tools will fail later with evicted pods."
   fi
 }
 
@@ -634,12 +887,16 @@ step0_untaint() {
     return
   fi
 
-  if (( nodes > 1 )); then
+  if [[ "$UNTAINT_CONTROL_PLANE" == false ]]; then
+    info "BDP_UNTAINT_CONTROL_PLANE=false: leaving the control-plane taint in place"
+    return
+  fi
+  if (( nodes > 1 )) && [[ "$UNTAINT_CONTROL_PLANE" != true ]]; then
     info "multi-node cluster: leaving the control-plane taint in place"
     return
   fi
 
-  info "single node is tainted NoSchedule -- removing it"
+  info "removing the control-plane NoSchedule taint so pods can run there"
   run kubectl taint nodes --all node-role.kubernetes.io/control-plane- || true
 }
 
@@ -897,7 +1154,9 @@ discover_ingress_ip() {
     if command -v dig >/dev/null; then
       resolved="$(dig +short "$DOMAIN" 2>/dev/null | tail -1)"
     elif command -v getent >/dev/null; then
-      resolved="$(getent hosts "$DOMAIN" 2>/dev/null | awk '{print $1}' | head -1)"
+      # `|| true`: getent exits non-zero for a name with no record, and under
+      # `set -e -o pipefail` that ended the script right here, without a word.
+      resolved="$(getent hosts "$DOMAIN" 2>/dev/null | awk '{print $1}' | head -1 || true)"
     fi
 
     INGRESS_IP="$echoed"
@@ -962,7 +1221,7 @@ step3_dns() {
     if [[ "$resolver" == dig ]]; then
       got="$(dig +short "$host" | tail -1)"
     else
-      got="$(getent hosts "$host" | awk '{print $1}' | head -1)"
+      got="$(getent hosts "$host" | awk '{print $1}' | head -1 || true)"
     fi
 
     if [[ -z "$got" ]]; then
@@ -975,6 +1234,27 @@ step3_dns() {
       info "$host -> $got"
     fi
   done
+
+  # Tool UIs are published as <tool>.$DOMAIN (spark.$DOMAIN, nifi.$DOMAIN...).
+  # Only a wildcard record covers names that do not exist yet, so ask for one
+  # that cannot have a record of its own.
+  local wild_name="bdp-dns-check-$RANDOM$RANDOM.$DOMAIN" wild
+  if [[ "$resolver" == dig ]]; then
+    wild="$(dig +short "$wild_name" | tail -1)"
+  else
+    wild="$(getent hosts "$wild_name" | awk '{print $1}' | head -1 || true)"
+  fi
+  if [[ -n "$wild" ]]; then
+    info "*.$DOMAIN -> $wild (tool UIs will resolve)"
+    if [[ -n "$expect" && "$wild" != "$expect" ]]; then
+      warn "*.$DOMAIN resolves to $wild, not the ingress IP $expect -- tool UIs will not open"
+    fi
+  else
+    warn "there is no wildcard DNS record for *.$DOMAIN. Every tool installed from the
+   catalogue gets a UI at <tool>.$DOMAIN; without the wildcard each of those needs its
+   own record before its UI opens (and, with TLS_MODE=acme, before its certificate can
+   be issued). Add:   *.$DOMAIN   A   ${INGRESS_IP:-<ingress IP>}"
+  fi
 
   if (( failed )); then
     if [[ "$TLS_MODE" == acme ]]; then
@@ -1036,6 +1316,26 @@ alloy:
       pullSecrets: [{name: $PULL_SECRET}]
 EOF
   info "values: $VALUES_FILE"
+}
+
+# ── Step 4a: licence ─────────────────────────────────────────────────
+# Optional. The licence manager reads the secret when it starts, so on a first
+# install it only has to exist before the chart goes in; on a later run a
+# changed licence needs that one deployment restarted to be picked up.
+step4a_license() {
+  [[ -n "$LICENSE_FILE" && "$BILLING_MODE" == byol ]] || return 0
+  log "Step 4a - licence"
+
+  local out
+  out="$(kubectl create secret generic "$LICENSE_SECRET" -n "$NAMESPACE" \
+           --from-file=license.key="$LICENSE_FILE" --dry-run=client -o yaml \
+         | apply_stdin "secret/$LICENSE_SECRET")"
+  if [[ -n "$out" ]]; then info "$out"; fi
+  if [[ "$out" == *configured* ]] \
+       && kubectl get deploy/bdp-license-manager -n "$NAMESPACE" >/dev/null 2>&1; then
+    info "the licence changed -- restarting the licence manager to load it"
+    run kubectl -n "$NAMESPACE" rollout restart deploy/bdp-license-manager
+  fi
 }
 
 # ── Step 4b: cert-manager CRDs ───────────────────────────────────────
@@ -1126,6 +1426,11 @@ step4c_install() {
   # anonymously and every such install 401s. Commas are escaped for --set.
   args+=(--set "global.airgapRegistryUsername=${REGISTRY_USERNAME//,/\\,}"
          --set "global.airgapRegistryPassword=${REGISTRY_PASSWORD//,/\\,}")
+
+  # Only when they differ from the chart's defaults, so an install that sets
+  # neither renders exactly what it rendered before.
+  [[ "$TOOLS_NAMESPACE" == bdp-services ]] || args+=(--set "global.toolsNamespace=$TOOLS_NAMESPACE")
+  [[ "$LICENSE_SECRET" == bdp-license ]]   || args+=(--set "billing.licenseSecretName=$LICENSE_SECRET")
 
   # IP mode: Keycloak serves under /auth rather than /. The chart cannot set this
   # itself -- the Keycloak subchart consumes httpRelativePath directly, with no
@@ -1286,6 +1591,242 @@ step4c_install() {
   fi
 }
 
+# ── Step 4d: pull secret for catalogue tools ─────────────────────────
+# The secret from step 4a lives in the platform namespace. Tools are installed
+# into another one, and a pull secret does not cross namespaces. Two things
+# carry it over on their own -- the bdp-tools-fixer CronJob, and service-manager
+# at install time -- but both act AFTER this script has finished; creating it
+# here means the namespace is ready the moment the UI is.
+step4d_tool_pull_secrets() {
+  log "Step 4d - registry pull secret for catalogue tools"
+
+  local ns="$TOOLS_NAMESPACE" name owner
+  if [[ "$DRY_RUN" != 1 ]] && ! kubectl get namespace "$ns" >/dev/null 2>&1; then
+    warn "namespace $ns does not exist (the chart creates it) -- the pull secret for tools
+   was not created; the bdp-tools-fixer job does it once the namespace is there"
+    return 0
+  fi
+
+  for name in "$PULL_SECRET" $TOOL_PULL_SECRET_ALIASES; do
+    if [[ "$name" != "$PULL_SECRET" ]]; then
+      # A secret somebody else made under an alias is theirs: leave it alone.
+      # (Same rule as the CronJob, which keeps the ones labelled below current.)
+      owner="$(kubectl get secret "$name" -n "$ns" \
+        -o jsonpath='{.metadata.labels.app\.kubernetes\.io/managed-by}' 2>/dev/null || echo __absent__)"
+      case "$owner" in
+        __absent__|bdp-tools-fixer|bdp-service-manager) ;;
+        *) info "secret $name in $ns is not ours -- left as it is"; continue ;;
+      esac
+    fi
+    # Fail-soft: the platform is already installed at this point, and the
+    # repair job creates the same secret within two minutes.
+    if kubectl create secret docker-registry "$name" -n "$ns" \
+         --docker-server="$REGISTRY" \
+         --docker-username="$REGISTRY_USERNAME" \
+         --docker-password="$REGISTRY_PASSWORD" \
+         --dry-run=client -o yaml \
+       | kubectl label --local -f - app.kubernetes.io/managed-by=bdp-tools-fixer -o yaml \
+       | apply_stdin "secret/$name in $ns" >/dev/null; then
+      info "secret $name -> $REGISTRY (namespace $ns)"
+    else
+      warn "could not create secret $name in $ns -- the bdp-tools-fixer job will retry"
+    fi
+  done
+
+  # Tool pods that name no ServiceAccount of their own run as "default".
+  if [[ "$DRY_RUN" == 1 ]]; then return 0; fi
+  local have
+  have="$(kubectl get serviceaccount default -n "$ns" -o jsonpath='{.imagePullSecrets[*].name}' 2>/dev/null || true)"
+  if grep -qw -- "$PULL_SECRET" <<<"$have"; then
+    return 0
+  fi
+  if [[ -z "$have" ]]; then
+    kubectl patch serviceaccount default -n "$ns" --type=merge \
+      -p "{\"imagePullSecrets\":[{\"name\":\"$PULL_SECRET\"}]}" >/dev/null 2>&1 \
+      || warn "could not add $PULL_SECRET to serviceaccount default in $ns"
+  else
+    kubectl patch serviceaccount default -n "$ns" --type=json \
+      -p "[{\"op\":\"add\",\"path\":\"/imagePullSecrets/-\",\"value\":{\"name\":\"$PULL_SECRET\"}}]" >/dev/null 2>&1 \
+      || warn "could not add $PULL_SECRET to serviceaccount default in $ns"
+  fi
+}
+
+# ── Step 5e: is every node ready for catalogue tools? ────────────────
+# The platform coming up proves the nodes ITS pods landed on. Tools are
+# installed later, from the UI, onto any node -- and the three things that
+# stopped them on a new platform were all per node and all invisible from
+# here: a node that cannot pull from the registry, a node whose pods cannot
+# reach Keycloak (logins into tool UIs then fail), and outbound hosts a
+# firewall drops (images, Maven, PyPI). One short-lived pod per node tries
+# them all and says which node and which host.
+tool_network_probe() {
+  local image nodes node pod i=0 scheme=https url hosts
+  image="$(kubectl -n "$NAMESPACE" get cronjob bdp-tools-fixer \
+    -o jsonpath='{.spec.jobTemplate.spec.template.spec.containers[0].image}' 2>/dev/null || true)"
+  if [[ -z "$image" ]]; then
+    warn "no image to test with (cronjob/bdp-tools-fixer not found) -- skipping the per-node check"
+    return 0
+  fi
+  nodes="$(cut -f1 <<<"$POD_SLOTS_USABLE" | head -20 || true)"
+  [[ -n "$nodes" ]] || return 0
+
+  if [[ "$TLS_MODE" == none ]]; then scheme=http; fi
+  if [[ "$IP_MODE" == true ]]; then
+    url="$scheme://$DOMAIN/auth/realms/bdp/.well-known/openid-configuration"
+  else
+    url="$scheme://$KEYCLOAK_HOST/realms/bdp/.well-known/openid-configuration"
+  fi
+  hosts="$REGISTRY $EGRESS_HOSTS"
+
+  kubectl -n "$NAMESPACE" delete pods -l app.kubernetes.io/name=bdp-net-check \
+    --ignore-not-found --wait=true >/dev/null 2>&1 </dev/null || true
+  local -a pods=() pod_nodes=()
+  while read -r node; do
+    [[ -n "$node" ]] || continue
+    pod="bdp-net-check-$i"; i=$(( i + 1 ))
+    pods+=("$pod"); pod_nodes+=("$node")
+    # nodeName pins the pod to this node. Default DNS settings on purpose:
+    # that is what a catalogue tool gets.
+    kubectl -n "$NAMESPACE" apply -f - >/dev/null 2>&1 <<EOF || true
+apiVersion: v1
+kind: Pod
+metadata:
+  name: $pod
+  labels: { app.kubernetes.io/name: bdp-net-check }
+spec:
+  nodeName: $node
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 0
+  imagePullSecrets: [{ name: $PULL_SECRET }]
+  containers:
+    - name: check
+      image: $image
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          probe() {
+            curl -sk -m 10 -o /dev/null "\$1"; rc=\$?
+            case "\$rc" in
+              0|22) echo "OK \$2" ;;
+              6)    echo "NODNS \$2" ;;
+              *)    echo "BLOCKED \$2" ;;
+            esac
+          }
+          probe "$url" keycloak
+          for h in $hosts; do probe "https://\$h/" "\$h"; done
+          echo DONE
+EOF
+  done <<<"$nodes"
+
+  # Up to four minutes: a node that has never run the platform pulls the
+  # image first.
+  local deadline=$(( SECONDS + 240 )) waiting
+  while (( SECONDS < deadline )); do
+    waiting="$(kubectl -n "$NAMESPACE" get pods -l app.kubernetes.io/name=bdp-net-check \
+        -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}' 2>/dev/null \
+      | grep -cvE '^(Succeeded|Failed)$' || true)"
+    [[ "${waiting:-0}" == 0 ]] && break
+    sleep 4
+  done
+
+  local out why bad=0 n
+  local blocked_all=""
+  for (( n = 0; n < ${#pods[@]}; n++ )); do
+    pod="${pods[$n]}"; node="${pod_nodes[$n]}"
+    out="$(kubectl -n "$NAMESPACE" logs "$pod" 2>/dev/null || true)"
+    if ! grep -q '^DONE' <<<"$out"; then
+      why="$(kubectl -n "$NAMESPACE" get pod "$pod" \
+        -o jsonpath='{.status.containerStatuses[0].state.waiting.reason}{" "}{.status.containerStatuses[0].state.waiting.message}{.status.reason}{" "}{.status.message}' 2>/dev/null || true)"
+      bad=1
+      if grep -qE 'ImagePull|ErrImage' <<<"$why"; then
+        warn "node $node CANNOT PULL from $REGISTRY: $(tr -s ' ' <<<"$why" | cut -c1-300)
+   Every tool whose pods land on this node will sit in ImagePullBackOff. Check the
+   node's route and DNS to $REGISTRY, and any proxy or registry mirror configured
+   for its container runtime."
+      else
+        warn "the test pod on node $node did not run (${why:-no reason reported}), so that node is unverified"
+      fi
+      continue
+    fi
+    if grep -q '^NODNS keycloak' <<<"$out"; then
+      bad=1
+      warn "pods on node $node cannot RESOLVE Keycloak ($url).
+   Signing in to tool UIs (and tools that check tokens) will fail there. This is the
+   nodes' DNS search domain or an internal resolver that does not know the name; see
+   step 5b above."
+    elif grep -q '^BLOCKED keycloak' <<<"$out"; then
+      bad=1
+      warn "pods on node $node resolve Keycloak but cannot REACH it ($url).
+   Signing in to tool UIs will fail there. Usually the address is NAT'd and does not
+   loop back into the cluster: set BDP_KEYCLOAK_HOST_ALIAS_IP to the ingress
+   controller's ClusterIP, or BDP_INGRESS_IP to an address the nodes can open."
+    fi
+    if grep -qE "^(NODNS|BLOCKED) $REGISTRY\$" <<<"$out"; then
+      bad=1
+      warn "pods on node $node cannot reach the registry $REGISTRY -- tools that pull their
+   charts or files from it at run time will fail on that node"
+    fi
+    while read -r why; do
+      [[ -n "$why" && "$why" != keycloak && "$why" != "$REGISTRY" ]] || continue
+      grep -qw -- "$why" <<<"$blocked_all" || blocked_all+=" $why"
+    done < <(awk '$1 == "NODNS" || $1 == "BLOCKED" {print $2}' <<<"$out")
+  done
+  kubectl -n "$NAMESPACE" delete pods -l app.kubernetes.io/name=bdp-net-check \
+    --ignore-not-found --wait=false >/dev/null 2>&1 || true
+
+  if [[ -n "$blocked_all" ]]; then
+    warn "not reachable from pods on at least one node:$blocked_all
+   Tools that download from these at install or first start will fail unless the
+   firewall allows them or the artefacts are mirrored into $REGISTRY:
+     registry-1.docker.io quay.io ghcr.io public.ecr.aws   container images
+     repo1.maven.org                                       Spark/NiFi/Kafka Connect packages
+     pypi.org files.pythonhosted.org                       Airflow/JupyterHub pip packages
+     github.com                                            chart and plugin downloads
+   (On a deliberately air-gapped site this list is expected; BDP_EGRESS_HOSTS=\"\" skips it.)"
+  elif (( bad == 0 )); then
+    info "every node can pull from $REGISTRY, reach Keycloak and reach the download hosts"
+  fi
+}
+
+step5e_tool_readiness() {
+  [[ "$DRY_RUN" == 1 ]] && return 0
+  log "Step 5e - readiness for catalogue tools"
+
+  local name missing=""
+  for name in "$PULL_SECRET" $TOOL_PULL_SECRET_ALIASES; do
+    kubectl get secret "$name" -n "$TOOLS_NAMESPACE" >/dev/null 2>&1 || missing+=" $name"
+  done
+  if [[ -n "$missing" ]]; then
+    warn "missing in namespace $TOOLS_NAMESPACE:$missing
+   Tool images from $REGISTRY will fail to pull until they exist. Re-run this script,
+   or check the repair job: kubectl -n $NAMESPACE get cronjob bdp-tools-fixer"
+  else
+    info "registry pull secrets are in place in $TOOLS_NAMESPACE"
+  fi
+
+  # The repair job is what keeps that true afterwards. It runs every two
+  # minutes, so by now it has run at least once -- unless it cannot.
+  if kubectl get cronjob bdp-tools-fixer -n "$NAMESPACE" >/dev/null 2>&1; then
+    local last
+    last="$(kubectl get cronjob bdp-tools-fixer -n "$NAMESPACE" -o jsonpath='{.status.lastSuccessfulTime}' 2>/dev/null || true)"
+    if [[ -n "$last" ]]; then
+      info "repair job bdp-tools-fixer last completed at $last"
+    else
+      warn "the repair job bdp-tools-fixer has not completed a run yet. If that is still so
+   in a few minutes it cannot start (no free pod slot, image not pullable):
+     kubectl -n $NAMESPACE get pods -l app.kubernetes.io/name=bdp-tools-fixer"
+    fi
+  fi
+
+  count_pod_slots
+  tool_network_probe
+
+  if [[ "$IP_MODE" == true ]]; then
+    info "IP mode: tool UIs are published on NodePorts 30000-32767 of $DOMAIN. That range must"
+    info "be open from the users' network to the nodes (cloud security group / firewall)."
+  fi
+}
+
 # ── Wait ─────────────────────────────────────────────────────────────
 # ContainerCreating for a long while just means it is still downloading; only
 # ImagePullBackOff and Pending are real failures, so those are named.
@@ -1438,6 +1979,118 @@ step5_certificate() {
 # musl-based images (Alpine/Node -- the UI) treat that as final and never try
 # the bare public name, so login bounces forever with error=OAuthSignin while
 # the name resolves fine from the node. Catch it here, not in the browser.
+# Adds a CoreDNS server block answering one search domain with NXDOMAIN.
+coredns_block_domain() {
+  local domain="$1" tmp
+  # Blocking a domain the platform itself lives under would take it down.
+  if [[ "$DOMAIN" == "$domain" || "$DOMAIN" == *".$domain" ]]; then
+    warn "not blocking $domain in CoreDNS: $DOMAIN is part of it. Remove $domain from the
+   'search' line of the nodes' /etc/resolv.conf instead, then restart the kubelet."
+    return 1
+  fi
+  info "patching CoreDNS to answer $domain authoritatively with NXDOMAIN"
+  tmp="$(mktemp)"
+  kubectl -n kube-system get configmap coredns -o yaml > "$tmp" || { rm -f "$tmp"; return 1; }
+  if grep -qF "$domain:53" "$tmp"; then
+    info "CoreDNS already has a server block for $domain"
+    rm -f "$tmp"
+    return 0
+  fi
+  if ! grep -q '^    \.:53 {' "$tmp"; then
+    warn "the CoreDNS configuration has an unexpected layout; not changing it"
+    rm -f "$tmp"
+    return 1
+  fi
+  sed -i "s|^    \\.:53 {|    $domain:53 {\\n        errors\\n        template ANY ANY {\\n            rcode NXDOMAIN\\n        }\\n    }\\n    .:53 {|" "$tmp"
+  run kubectl apply -f "$tmp"
+  rm -f "$tmp"
+  run kubectl -n kube-system rollout restart deploy/coredns
+  run kubectl -n kube-system rollout status deploy/coredns --timeout=120s
+}
+
+# Runs a throwaway pod with Kubernetes' DEFAULT DNS settings and prints:
+#   BROKEN <name>   resolves as "<name>." but not as "<name>": a search domain
+#                   gets in the way
+#   WILDCARD        a name that cannot exist resolves through a search domain
+#   SEARCH <domain> each search domain that came from the node
+#   DONE            the test ran
+tool_dns_probe() {
+  local image="$1" pod="bdp-dns-check" phase="" i
+  kubectl -n "$NAMESPACE" delete pod "$pod" --ignore-not-found --wait=true >/dev/null 2>&1 || true
+  kubectl -n "$NAMESPACE" apply -f - >/dev/null 2>&1 <<EOF || return 0
+apiVersion: v1
+kind: Pod
+metadata: { name: $pod }
+spec:
+  restartPolicy: Never
+  imagePullSecrets: [{ name: $PULL_SECRET }]
+  containers:
+    - name: check
+      image: $image
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          ok() { getent hosts "\$1" >/dev/null 2>&1; }
+          for n in $KEYCLOAK_HOST repo1.maven.org; do
+            if ok "\$n." && ! ok "\$n"; then echo "BROKEN \$n"; fi
+          done
+          if ok bdp-check.invalid && ! ok bdp-check.invalid.; then echo WILDCARD; fi
+          awk '/^search/ {
+            for (i = 2; i <= NF; i++) if (\$i ~ /^svc[.]/) base = substr(\$i, 5)
+            for (i = 2; i <= NF; i++)
+              if (\$i != base && substr(\$i, length(\$i) - length(base)) != "." base) print "SEARCH " \$i
+          }' /etc/resolv.conf
+          echo DONE
+EOF
+  for (( i = 0; i < 60; i++ )); do
+    phase="$(kubectl -n "$NAMESPACE" get pod "$pod" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+    [[ "$phase" == Succeeded || "$phase" == Failed ]] && break
+    sleep 2
+  done
+  kubectl -n "$NAMESPACE" logs "$pod" 2>/dev/null || true
+  kubectl -n "$NAMESPACE" delete pod "$pod" --ignore-not-found --wait=false >/dev/null 2>&1 || true
+}
+
+# The platform's own pods carry a DNS setting that hides a bad search domain;
+# tools installed later from the catalogue do not. On MTN (2026-12-22) the UI
+# resolved everything while NiFi's downloads and tool logins failed, because the
+# nodes' search domain got in the way of names that are not in it.
+check_tool_pod_dns() {
+  local image out domain changed=0
+  image="$(kubectl -n "$NAMESPACE" get cronjob bdp-tools-fixer \
+    -o jsonpath='{.spec.jobTemplate.spec.template.spec.initContainers[0].image}' 2>/dev/null || true)"
+  if [[ -z "$image" ]]; then
+    warn "no image to test DNS with (cronjob/bdp-tools-fixer not found) -- skipping the tool DNS check"
+    return 0
+  fi
+  info "checking DNS the way catalogue tools will see it"
+  out="$(tool_dns_probe "$image")"
+  if ! grep -q '^DONE' <<<"$out"; then
+    warn "the DNS test pod did not finish, so DNS for catalogue tools is unverified"
+    return 0
+  fi
+  if ! grep -qE '^(BROKEN|WILDCARD)' <<<"$out"; then
+    info "catalogue tools resolve names correctly"
+    return 0
+  fi
+  while read -r domain; do
+    [[ -n "$domain" ]] || continue
+    if coredns_block_domain "$domain"; then changed=1; fi
+  done < <(awk '$1 == "SEARCH" {print $2}' <<<"$out")
+  if (( changed )); then
+    sleep 15
+    out="$(tool_dns_probe "$image")"
+    if grep -q '^DONE' <<<"$out" && ! grep -qE '^(BROKEN|WILDCARD)' <<<"$out"; then
+      info "catalogue tools now resolve names correctly"
+      return 0
+    fi
+  fi
+  warn "catalogue tools cannot resolve names correctly:
+$(sed 's/^/     /' <<<"$out")
+   Remove the search domain above from /etc/resolv.conf on every node and restart the
+   kubelet, or installs that download files and tool logins will fail."
+}
+
 step5b_pod_dns() {
   [[ "$DRY_RUN" == 1 ]] && return 0
   log "Step 5b - pod DNS"
@@ -1481,11 +2134,13 @@ step5b_pod_dns() {
    Usually this means the address is NAT'd and does not exist on any node --
    re-run with BDP_DOMAIN set to an address the nodes themselves carry."
     fi
+    check_tool_pod_dns
     return
   fi
 
   if kubectl exec -n "$NAMESPACE" deploy/bdp-ui -- getent hosts "$KEYCLOAK_HOST" >/dev/null 2>&1; then
     info "pods resolve $KEYCLOAK_HOST"
+    check_tool_pod_dns
     return
   fi
 
@@ -1503,21 +2158,7 @@ step5b_pod_dns() {
     return
   fi
 
-  info "patching CoreDNS to answer $search_domain authoritatively with NXDOMAIN"
-  local tmp
-  tmp="$(mktemp)"
-  kubectl -n kube-system get configmap coredns -o yaml > "$tmp"
-
-  if grep -q "$search_domain:53" "$tmp"; then
-    info "CoreDNS already has a server block for $search_domain"
-    rm -f "$tmp"
-  else
-    sed -i "s|^    \\.:53 {|    $search_domain:53 {\\n        errors\\n        template ANY ANY {\\n            rcode NXDOMAIN\\n        }\\n    }\\n    .:53 {|" "$tmp"
-    run kubectl apply -f "$tmp"
-    rm -f "$tmp"
-    run kubectl -n kube-system rollout restart deploy/coredns
-    run kubectl -n kube-system rollout status deploy/coredns --timeout=120s
-  fi
+  coredns_block_domain "$search_domain" || return 0
 
   sleep 15
   if kubectl exec -n "$NAMESPACE" deploy/bdp-ui -- getent hosts "$KEYCLOAK_HOST" >/dev/null 2>&1; then
@@ -1527,6 +2168,7 @@ step5b_pod_dns() {
    ConfigMap in kube-system, outside the bdp release -- verify it applied:
      kubectl -n kube-system get configmap coredns -o yaml"
   fi
+  check_tool_pod_dns
 }
 
 # ── Step 5c: realm ───────────────────────────────────────────────────
@@ -1633,7 +2275,8 @@ step6_credentials() {
   printf '\n'
   info "The Keycloak admin-console superuser is separate: user admin, password in"
   info "secret bdp-keycloak, key admin-password."
-  warn "EVERY helm upgrade re-runs the seed and ROTATES these two passwords."
+  info "These two passwords are kept across upgrades and re-runs of this script. To"
+  info "rotate them, delete the bdp-credentials secret and run the script again."
 }
 
 # ── Step 6b: email the sign-in details ───────────────────────────────
@@ -1743,11 +2386,19 @@ next_steps() {
   [[ "$DRY_RUN" == 1 ]] && { log "Dry run complete -- nothing was installed"; return; }
   log "Setup complete"
 
-  cat <<EOF
+  if [[ -n "$LICENSE_FILE" && "$BILLING_MODE" == byol ]]; then
+    cat <<EOF
+   LICENSE: loaded from $LICENSE_FILE (secret $LICENSE_SECRET). Check it under
+   Dashboard -> License; if it is not shown as active, upload the file there.
+EOF
+  else
+    cat <<EOF
    ACTIVATE THE LICENSE (step 7). Dashboard -> License -> Activate
    License: upload or paste your signed license.key, click Activate.
    Until then billing.mode=$BILLING_MODE blocks provisioning of data tools.
+   (Next time: BDP_LICENSE_FILE=/path/to/license.key does this during the install.)
 EOF
+  fi
 
   if [[ "$IP_MODE" == true ]]; then
     cat <<EOF
@@ -1837,18 +2488,23 @@ main() {
   bootstrap_node
   preflight
   step0_untaint
+  check_pod_slots
   step1_storage
+  check_disk
   step2_ingress
   step3_dns
   step4a_registry
+  step4a_license
   step4b_crds
   step4b_kserve_crds
   step4c_install
+  step4d_tool_pull_secrets
   wait_for_pods
   step5_certificate
   step5b_pod_dns
   step5c_realm
   step5d_authz
+  step5e_tool_readiness
   step6_credentials
   step6b_notify
   next_steps
