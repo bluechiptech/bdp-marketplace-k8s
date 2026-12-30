@@ -11,95 +11,95 @@ global:
       bdp-auth-service:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-auth-service
-        digest: sha256:d1cd12bf6214af29480c2605dfc921863201ab0832c96715e2728015ca6df115
+        digest: sha256:87a99c1eb21b75113c7db446858cf65f778148afbc27f7ac612d3a24f9bfba25
       bdp-backup-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-backup-manager
-        digest: sha256:b2b33ffd27f890b1b99f8c04023429949cd43699d35e061cdf01eb1a023f188d
+        digest: sha256:a5605d75eca3769776eb69eed4a6172f00ab38876a99d8e7956e6a3a50a9eabe
       bdp-catalog:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-catalog
-        digest: sha256:05bec8b8302dc86a3daa4ce6f1697d338d4f497cf5b9113ba763e76d25b6be2c
+        digest: sha256:fa15cf58734b8eaf087ad7e4d14a3c8d0c274c3f04676e9e14cdb358d3bd20e2
       bdp-cloud-providers:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-cloud-providers
-        digest: sha256:0874964798479a3f61a43c157120f2d6759d0bbae3b36288141933d0b8bfda70
+        digest: sha256:3c00b3127b2be3ee962ec7553452a2cc1cdc3c1bcd4ee7d9c1db17a472e99242
       bdp-cluster-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-cluster-manager
-        digest: sha256:32c46ccb86cf8160afbf51fb46ad44a9adf1621670a1027a202f2ca5b88dd956
+        digest: sha256:84ccd7e355879c7445c0ccd383cc6f92ca3e9ca4a76036adf9f4167d5a7f32de
       bdp-cluster-registry:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-cluster-registry
-        digest: sha256:f50181c46a3367ac09fae9ee6b5398bdb9a725bc22076bebabd1ebe27cd9b1e7
+        digest: sha256:c34151f4c67f1eb53e322c2a060463d4911415acd62867c9852b88d920457690
       bdp-config-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-config-manager
-        digest: sha256:7d423eeb306bbb774487996ffb2bcd0de25edbd6c39baad035a4ba7473f34a23
+        digest: sha256:40e19fe3d7d9233287103a95a06547b18e4784909dd7d8014f5a31ac83e18cf4
       bdp-domain-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-domain-manager
-        digest: sha256:7c6db9e13797b720835977165709fac1a0506fc2fb6e6ed52317799435b07b94
+        digest: sha256:2dd0f8095734099c048460b7f20c5814b35848c12ba815ca6e596b5a40a354b3
       bdp-gateway:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-gateway
-        digest: sha256:1e89a792f6b7b2dae376d9b077578ceb857604bf59f3ac3898280dca8370a152
+        digest: sha256:12178c0d20539eddf761dc65814eb98c3e526234c4bb615343aafaa687094d0a
       bdp-key-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-key-manager
-        digest: sha256:a4a617b8a7d1cb80213f344c2cd2decd19301961905537bee2ce5bc2ed0e5f25
+        digest: sha256:6f054cf4452a8fe33a5c8a56d8dee0f7356dea0bbaacac9977ddb6766b913ddb
       bdp-license-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-license-manager
-        digest: sha256:7a6b78d2d0eb444eb3283166d9b697ff79a2c6c736f5e6e4659ec71bc50f46f2
+        digest: sha256:46e4201c8e3eacf19f32fff4bce7fa790c06952940fac2111f86686083946aa4
       bdp-metering:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-metering
-        digest: sha256:6c8308074efdfec31891ed1d1175760d33ef4937a68c9c93926ef4d474fb473f
+        digest: sha256:aecb60790fa3bcb9f9b17bdbcb7365f85ba0a19ab7d7e34919b01b32e73bd5c6
       bdp-notification-service:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-notification-service
-        digest: sha256:a7317a5468f9a73037aa0770354ac38b1a073208c39a21bf93e73b57433b5a37
+        digest: sha256:f430cdae95283e191ab88e75bb1aaa2b4ba1eeaad3d9e82a29a876e3716dac8d
       bdp-oracle-migration:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-oracle-migration
-        digest: sha256:5bc1bc6f87838d4cfb89e08eb43ac02301db92990abf8ff89cfcb67860bb078f
+        digest: sha256:1436f3276e784fa1b52b4f334e41a7b05c3b3f9d81f47a5f2db239c79e60a483
       bdp-pipeline-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-pipeline-manager
-        digest: sha256:7279839d2cf199e261169d1852a3f3872f57e940261d83d718965070f833ee56
+        digest: sha256:29b76e0f885e1205352192f6edbe8833b65d3b34bafdbb3b2818e4a0cbb7538b
       bdp-provisioner:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-provisioner
-        digest: sha256:d306adb5b5c9aa0e0953f0a71ddaad3db9b641ac8f23fc25396ce3fcfc931e33
+        digest: sha256:e7a143345ffac0628dd024f136612f0ae9aa92e46ceedecd984eefc36c0e2128
       bdp-security-policies:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-security-policies
-        digest: sha256:03e10740c0c518b5aef5ad397d80a5913e69b5c9f337b4d847daee324021d5c8
+        digest: sha256:f00be941b9287ab72528e2879762ce9225a01c75d4b2dd5bee019e07ea8e72ae
       bdp-service-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-service-manager
-        digest: sha256:05e43b20d6e5f7ec2adae78214e775b17b1a14a582aa3e784ecd370671b923c0
+        digest: sha256:eded0643b425da27ea44ccaf02a5febb5d200e74acb0851dd328c267a47fd62a
       bdp-service-registry:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-service-registry
-        digest: sha256:cf5cd0eff011881f6e89f04fcd81d3477a44ba3636077eb208c09f8210a1c7bc
+        digest: sha256:4719ab619df4686973376628de6845764b1ee1baf2db00a944c86c950678e788
       bdp-sql-engine:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-sql-engine
-        digest: sha256:d03f15c5b4511224df30bc819df17ec687293dd8b180962a1d6f55646a21876d
+        digest: sha256:6903bfd5d90d09582e355a188c77870085d2a2c2fe9778dc78baa6510afc0ced
       bdp-storage-manager:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-storage-manager
-        digest: sha256:85c894c91014d76199ba7489cae091fabbb8c37391adaadfd813bbeae90f5847
+        digest: sha256:14266b70c589802b9ffbd8d930b08521fb28a52bdc1883a940c0fa0fad20e357
       bdp-update-agent:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-update-agent
-        digest: sha256:acc3fd9bccd9cc9cf045ea005cb327c917076de1acc585fb5502c86a6ad286ab
+        digest: sha256:89c1cad17709e7e9a522923d0139e6016989cad39289c3a72671868e33711cfa
       bdp-ui:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-ui
-        digest: sha256:868e6b25d08b7d877289e84a23c541c3046154b03841f377ec787b10185a0e7b
+        digest: sha256:e61cbdd8f3ee173846f36bad8a8e10909529da6887bfa3af79bfa359dfc4e504
       seed:
         registry: bdpmarketplace.azurecr.io
         image: bdp/bdp-seed
