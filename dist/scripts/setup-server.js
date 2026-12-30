@@ -5,13 +5,14 @@
  * Run on the server: node setup-server.js
  *
  * Sets up:
- *   1. PostgreSQL databases (all 18 BDP service databases)
+ *   1. PostgreSQL databases (all 19 BDP service databases)
  *   2. Keycloak realm, client, roles, and test user
  */
 
 const { execSync } = require("child_process");
 const http = require("http");
 const https = require("https");
+const crypto = require("crypto");
 
 // ── Config ──────────────────────────────────────────────────────────────
 const PG_HOST = process.env.POSTGRES_HOST || "localhost";
@@ -30,30 +31,241 @@ const KC_CLIENT_ID = "bdp-ui";
 // every Keycloak redirect URI and break all logins — so refuse to continue
 // rather than fall back to a stale hardcoded IP.
 const SERVER_IP = process.env.SERVER_IP;
-if (!SERVER_IP) {
-  console.error(
-    "\x1b[31m  ✗\x1b[0m SERVER_IP is required (the browser-facing IP/host of " +
-    "this server).\n    Re-run as: SERVER_IP=<public-ip> node setup-server.js\n" +
-    "    Refusing to continue — a wrong IP would rewrite Keycloak redirect " +
-    "URIs and break every user's login."
-  );
-  process.exit(1);
-}
 // Browser-facing origin of the BDP UI, used for the bdp-ui client's redirect
 // URIs and web origins. Defaults to http://<SERVER_IP>:3000 (plain-HTTP/IP
 // deploy); first-boot passes an https://<domain> origin when TLS is enabled.
-const UI_ORIGIN = process.env.UI_ORIGIN || `http://${SERVER_IP}:3000`;
+const UI_ORIGIN = process.env.UI_ORIGIN || (SERVER_IP ? `http://${SERVER_IP}:3000` : "");
 
 const DATABASES = [
   "bdp_auth", "bdp_catalog", "bdp_security", "bdp_sql", "bdp_domain",
   "bdp_backup", "bdp_config", "bdp_metering", "bdp_license", "bdp_update",
   "bdp_keymanager", "bdp_notification", "bdp_pipeline", "bdp_storage",
   "bdp_cloud", "bdp_cluster_registry", "bdp_registry", "bdp_service",
+  "bdp_oracle_migration",
 ];
 
 const BDP_ROLES = [
-  "admin", "operator", "data-engineer", "pipeline-dev", "data-analyst", "viewer",
+  "admin",
+  "operator",
+  "data-engineer",
+  "data-steward",
+  "pipeline-dev",
+  "data-analyst",
+  "viewer",
 ];
+
+// Seeded Keycloak persona accounts and their exact BDP realm roles.
+// Non-admin personas NEVER receive the 'admin' role, so multi-persona RBAC and
+// handoff flows (QA T003/T004/T007) can be verified end-to-end with distinct
+// scoped permissions.
+//
+// Only admin and engineer carry a known default password: the k8s seed job and
+// the VM first boot replace those two straight after this script runs. Nothing
+// replaces the others, so they must never get a guessable one (see
+// seedPassword) -- installs can be reachable from the public internet.
+const SEED_USERS = [
+  {
+    username: "admin",
+    password: "admin",
+    email: "admin@bdp.local",
+    firstName: "BDP",
+    lastName: "Admin",
+    roles: BDP_ROLES,
+  },
+  {
+    username: "engineer",
+    password: "engineer",
+    email: "engineer@bdp.local",
+    firstName: "BDP",
+    lastName: "Engineer",
+    roles: ["data-engineer"],
+  },
+  {
+    username: "analyst",
+    email: "analyst@bdp.local",
+    firstName: "BDP",
+    lastName: "Analyst",
+    roles: ["data-analyst"],
+  },
+  {
+    username: "scientist",
+    email: "scientist@bdp.local",
+    firstName: "BDP",
+    lastName: "Scientist",
+    roles: ["pipeline-dev", "data-analyst"],
+  },
+  {
+    username: "steward",
+    email: "steward@bdp.local",
+    firstName: "BDP",
+    lastName: "Steward",
+    roles: ["data-steward"],
+  },
+  {
+    username: "operator",
+    email: "operator@bdp.local",
+    firstName: "BDP",
+    lastName: "Operator",
+    roles: ["operator"],
+  },
+  {
+    username: "viewer",
+    email: "viewer@bdp.local",
+    firstName: "BDP",
+    lastName: "Viewer",
+    roles: ["viewer"],
+  },
+];
+
+const SEED_USER_ROLES = Object.fromEntries(
+  SEED_USERS.map((u) => [u.username, u.roles])
+);
+
+// Maps BDP realm roles to MinIO IAM policy names (provisioned as client roles
+// on `bdp-minio` and attached as composites to the corresponding realm roles).
+// Roles omitted here (e.g. `viewer`, `data-steward`, `pipeline-dev`) receive no
+// `policy` claim and are denied at the MinIO Console.
+const MINIO_ROLE_POLICY_MAP = {
+  admin: "consoleAdmin",
+  operator: "bdp-minio-operator",
+  "data-engineer": "bdp-minio-engineer",
+  "data-analyst": "bdp-minio-analyst",
+};
+
+const MINIO_POLICY_MAPPER = {
+  name: "minio-policy",
+  protocol: "openid-connect",
+  protocolMapper: "oidc-usermodel-client-role-mapper",
+  config: {
+    "usermodel.clientRoleMapping.clientId": "bdp-minio",
+    "claim.name": "policy",
+    "jsonType.label": "String",
+    "multivalued": "true",
+    "id.token.claim": "true",
+    "access.token.claim": "true",
+    "userinfo.token.claim": "true",
+  },
+};
+
+// Configure role-driven MinIO OIDC policy mapping on `bdp-minio`:
+// 1. Replaces any legacy `oidc-hardcoded-claim-mapper` (which granted
+//    `consoleAdmin` to every user) with `oidc-usermodel-client-role-mapper`.
+// 2. Creates client roles on `bdp-minio` matching MinIO IAM policy names.
+// 3. Attaches each client role as a composite of its BDP realm role.
+async function configureMinioPolicyMapper(token, api = { kcGet, kcPost, kcDelete }) {
+  const minioListRes = await api.kcGet(
+    `/admin/realms/${KC_REALM}/clients?clientId=bdp-minio`,
+    token
+  );
+  if (minioListRes.status !== 200) return false;
+  const minioClients = JSON.parse(minioListRes.body);
+  if (minioClients.length === 0) return false;
+  const clientUuid = minioClients[0].id;
+  const mappersPath = `/admin/realms/${KC_REALM}/clients/${clientUuid}/protocol-mappers/models`;
+
+  const existingRes = await api.kcGet(mappersPath, token);
+  let needCreate = true;
+  if (existingRes.status === 200) {
+    const existingMappers = JSON.parse(existingRes.body);
+    const existing = existingMappers.find((m) => m.name === MINIO_POLICY_MAPPER.name);
+    if (existing) {
+      const sameType = existing.protocolMapper === MINIO_POLICY_MAPPER.protocolMapper;
+      const sameClaim = existing.config && existing.config["claim.name"] === "policy";
+      const sameClient = existing.config
+        && existing.config["usermodel.clientRoleMapping.clientId"] === "bdp-minio";
+      if (sameType && sameClaim && sameClient) {
+        needCreate = false;
+        ok("MinIO role-driven policy mapper exists");
+      } else {
+        const delRes = await api.kcDelete(`${mappersPath}/${existing.id}`, token);
+        if (delRes.status === 204 || delRes.status === 200) {
+          ok(`Replaced legacy MinIO policy mapper (${existing.protocolMapper})`);
+        } else {
+          warn(`Could not delete legacy MinIO policy mapper: ${delRes.status}`);
+        }
+      }
+    }
+  }
+
+  if (needCreate) {
+    const mapperRes = await api.kcPost(mappersPath, token, MINIO_POLICY_MAPPER);
+    if (mapperRes.status === 201) ok("MinIO role-driven policy mapper added");
+    else if (mapperRes.status === 409) ok("MinIO role-driven policy mapper exists");
+    else warn(`MinIO policy mapper: ${mapperRes.status} ${mapperRes.body}`);
+  }
+
+  // Ensure MinIO policy client roles exist and bind them as composites to BDP realm roles.
+  const clientRolesPath = `/admin/realms/${KC_REALM}/clients/${clientUuid}/roles`;
+  for (const [realmRole, policyName] of Object.entries(MINIO_ROLE_POLICY_MAP)) {
+    const createRoleRes = await api.kcPost(clientRolesPath, token, {
+      name: policyName,
+      description: `MinIO IAM policy '${policyName}'`,
+    });
+    if (createRoleRes.status !== 201 && createRoleRes.status !== 409) {
+      warn(`MinIO client role '${policyName}': ${createRoleRes.status}`);
+    }
+
+    const roleGetRes = await api.kcGet(
+      `${clientRolesPath}/${encodeURIComponent(policyName)}`,
+      token
+    );
+    if (roleGetRes.status !== 200) {
+      warn(`Could not fetch MinIO client role '${policyName}': ${roleGetRes.status}`);
+      continue;
+    }
+    const clientRole = JSON.parse(roleGetRes.body);
+    const compRes = await api.kcPost(
+      `/admin/realms/${KC_REALM}/roles/${encodeURIComponent(realmRole)}/composites`,
+      token,
+      [{ id: clientRole.id, name: clientRole.name, clientRole: true, containerId: clientUuid }]
+    );
+    if (compRes.status === 204) {
+      ok(`Bound realm role '${realmRole}' -> MinIO policy '${policyName}'`);
+    } else {
+      warn(`Composite '${realmRole}' -> '${policyName}': ${compRes.status}`);
+    }
+  }
+  return true;
+}
+
+const TOOL_CLIENTS = [
+  { clientId: "bdp-nifi",                  key: "nifi",                  secret: "bdp-nifi-secret",                  name: "NiFi" },
+  { clientId: "bdp-airflow",               key: "airflow",               secret: "bdp-airflow-secret",               name: "Airflow" },
+  { clientId: "bdp-superset",              key: "superset",              secret: "bdp-superset-secret",              name: "Superset" },
+  { clientId: "bdp-minio",                 key: "minio",                 secret: "bdp-minio-secret",                 name: "MinIO" },
+  { clientId: "bdp-kafka-ui",              key: "kafka-ui",              secret: "bdp-kafka-ui-secret",              name: "Kafka UI" },
+  { clientId: "bdp-jupyterhub",            key: "jupyterhub",            secret: "bdp-jupyterhub-secret",            name: "JupyterHub" },
+  { clientId: "bdp-mlflow",                key: "mlflow",                secret: "bdp-mlflow-secret",                name: "MLflow" },
+  { clientId: "bdp-trino",                 key: "trino",                 secret: "bdp-trino-secret",                 name: "Trino" },
+  { clientId: "bdp-ranger",                key: "ranger",                secret: "bdp-ranger-secret",                name: "Ranger" },
+  { clientId: "bdp-lakekeeper",            key: "lakekeeper",            secret: "bdp-lakekeeper-secret",            name: "Lakekeeper" },
+  // ML/security wave: UIs with no native OIDC, fronted by the platform's
+  // oauth2-proxy (UiAccessService SSO_PROXY_CLIENT_IDS). The client must
+  // exist even before the tool is installed — the proxy is created lazily
+  // on the first "Open UI" click.
+  { clientId: "bdp-zenml",                 key: "zenml",                 secret: "bdp-zenml-secret",                 name: "ZenML" },
+  { clientId: "bdp-feast",                 key: "feast",                 secret: "bdp-feast-secret",                 name: "Feast" },
+  { clientId: "bdp-bentoml",               key: "bentoml",               secret: "bdp-bentoml-secret",               name: "BentoML" },
+  { clientId: "bdp-falco",                 key: "falco",                 secret: "bdp-falco-secret",                 name: "Falco UI" },
+  { clientId: "bdp-kserve",                key: "kserve",                secret: "bdp-kserve-secret",                name: "KServe Models" },
+  // QA T001: remaining tools (native OIDC for OpenMetadata & OpenBao;
+  // oauth2-proxy for ClickHouse & OpenSearch Dashboards).
+  { clientId: "bdp-openmetadata",          key: "openmetadata",          secret: "bdp-openmetadata-secret",          name: "OpenMetadata" },
+  { clientId: "bdp-clickhouse",            key: "clickhouse",            secret: "bdp-clickhouse-secret",            name: "ClickHouse" },
+  { clientId: "bdp-opensearch-dashboards", key: "opensearch-dashboards", secret: "bdp-opensearch-dashboards-secret", name: "OpenSearch Dashboards" },
+  { clientId: "bdp-openbao",               key: "openbao",               secret: "bdp-openbao-secret",               name: "OpenBao" },
+];
+
+function buildToolRedirectUris(serverIp, key) {
+  const isRawIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(serverIp);
+  const host = isRawIp ? `${key}.${serverIp}.nip.io` : `${key}.${serverIp}`;
+  return [
+    `http://${serverIp}:*`,
+    `https://${serverIp}:*`,
+    `https://${host}/*`,
+    `http://${host}/*`,
+  ];
+}
 
 // ── Helpers ─────────────────────────────────────────────────────────────
 function log(msg) { console.log(`\x1b[36m[BDP]\x1b[0m ${msg}`); }
@@ -101,6 +313,17 @@ async function kcPut(path, token, payload) {
   }, JSON.stringify(payload));
 }
 
+async function kcDelete(path, token, payload) {
+  const url = `${KC_BASE}${path}`;
+  return httpRequest(url, {
+    method: "DELETE",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+  }, payload === undefined ? null : JSON.stringify(payload));
+}
+
 async function kcGet(path, token) {
   const url = `${KC_BASE}${path}`;
   return httpRequest(url, {
@@ -114,25 +337,121 @@ async function kcGet(path, token) {
 // inline in the POST /users create body, which leaves the user existing but
 // unable to log in ("Invalid user credentials"). Setting it explicitly here
 // works across all Keycloak versions. (Verified on a fresh AKS 2026-07-25.)
-async function setUserPassword(token, username, password) {
-  const listRes = await kcGet(
+async function setUserPassword(token, username, password, api = { kcGet, kcPut }) {
+  const listRes = await api.kcGet(
     `/admin/realms/${KC_REALM}/users?username=${encodeURIComponent(username)}&exact=true`,
     token
   );
   let user = null;
   try { user = JSON.parse(listRes.body)[0]; } catch { /* fallthrough */ }
   if (!user || !user.id) { warn(`Could not find user '${username}' to set password`); return; }
-  await kcPut(`/admin/realms/${KC_REALM}/users/${user.id}`, token, {
+  await api.kcPut(`/admin/realms/${KC_REALM}/users/${user.id}`, token, {
     enabled: true,
     requiredActions: [],
   });
-  const res = await kcPut(
+  const res = await api.kcPut(
     `/admin/realms/${KC_REALM}/users/${user.id}/reset-password`,
     token,
     { type: "password", value: password, temporary: false }
   );
   if (res.status === 204) ok(`Password set for '${username}'`);
   else warn(`reset-password for '${username}': ${res.status} ${res.body}`);
+}
+
+// Reconcile a seeded user's BDP realm roles to match SEED_USER_ROLES[username].
+// BDP roles outside that list are removed, so installs seeded before role
+// narrowing are corrected on the next run with no manual step. Only BDP_ROLES
+// are managed here; other realm roles (default-roles-*, domain roles, ...) are
+// left untouched.
+async function assignRoles(token, username, api = { kcGet, kcPost, kcDelete }) {
+  const wanted = SEED_USER_ROLES[username] || [];
+  const listRes = await api.kcGet(
+    `/admin/realms/${KC_REALM}/users?username=${encodeURIComponent(username)}&exact=true`,
+    token
+  );
+  if (listRes.status !== 200) return;
+  const users = JSON.parse(listRes.body);
+  if (users.length === 0) return;
+  const userId = users[0].id;
+  const mappingPath = `/admin/realms/${KC_REALM}/users/${userId}/role-mappings/realm`;
+
+  const currentRes = await api.kcGet(mappingPath, token);
+  if (currentRes.status === 200) {
+    const extra = JSON.parse(currentRes.body).filter(
+      (r) => BDP_ROLES.includes(r.name) && !wanted.includes(r.name)
+    );
+    if (extra.length > 0) {
+      const delRes = await api.kcDelete(mappingPath, token, extra);
+      if (delRes.status === 204) {
+        ok(`Removed BDP roles from '${username}': ${extra.map((r) => r.name).join(", ")}`);
+      } else {
+        fail(`Removing roles from '${username}': ${delRes.status} ${delRes.body}`);
+      }
+    }
+  } else {
+    warn(`Could not read roles of '${username}': ${currentRes.status}`);
+  }
+
+  for (const roleName of wanted) {
+    const roleGetRes = await api.kcGet(
+      `/admin/realms/${KC_REALM}/roles/${roleName}`,
+      token
+    );
+    if (roleGetRes.status === 200) {
+      const roleObj = JSON.parse(roleGetRes.body);
+      await api.kcPost(mappingPath, token, [roleObj]);
+    }
+  }
+  ok(`BDP roles of '${username}': ${wanted.join(", ")}`);
+}
+
+// Idempotently seed all persona accounts and reconcile their BDP realm roles.
+// Existing users' passwords are never modified on re-runs.
+// Env var that sets a seeded user's initial password, e.g.
+// BDP_SEED_PASSWORD_ANALYST. Only used for users without a default password.
+function seedPasswordEnv(username) {
+  return `BDP_SEED_PASSWORD_${username.toUpperCase()}`;
+}
+
+// Initial password for a seeded user: its default (admin/engineer), else the
+// env var above, else a random one. A random password is never logged; an admin
+// sets a new one when the account is needed.
+function seedPassword(user, env = process.env) {
+  if (user.password) return user.password;
+  return env[seedPasswordEnv(user.username)] || crypto.randomBytes(24).toString("base64url");
+}
+
+async function seedPersonaUsers(token, api = { kcGet, kcPost, kcPut, kcDelete }) {
+  for (const user of SEED_USERS) {
+    const password = seedPassword(user);
+    const userRes = await api.kcPost(`/admin/realms/${KC_REALM}/users`, token, {
+      username: user.username,
+      enabled: true,
+      emailVerified: true,
+      email: user.email,
+      firstName: user.firstName,
+      lastName: user.lastName,
+      credentials: [{ type: "password", value: password, temporary: false }],
+    });
+    if (userRes.status === 201) {
+      const source = user.password
+        ? `password: ${user.password}`
+        : process.env[seedPasswordEnv(user.username)]
+          ? `password from ${seedPasswordEnv(user.username)}`
+          : "random password, not shown - reset it in Keycloak to use this account";
+      ok(`User '${user.username}' created (${source})`);
+      // Only on creation: some Keycloak builds ignore credentials in the
+      // create body, so assert the password once. An EXISTING user's
+      // password is never touched — re-runs must be credential-neutral,
+      // or every upgrade resets live passwords to the known default.
+      await setUserPassword(token, user.username, password, api);
+    } else if (userRes.status === 409) {
+      ok(`User '${user.username}' already exists (password left unchanged)`);
+    } else {
+      fail(`User '${user.username}' creation: ${userRes.status} ${userRes.body}`);
+    }
+    await assignRoles(token, user.username, api);
+  }
 }
 
 // ── 1. PostgreSQL ───────────────────────────────────────────────────────
@@ -190,7 +509,7 @@ async function waitForKeycloak(maxWait = Number(process.env.KC_WAIT_SECS) || 60)
       last = `HTTP ${res.status}`;
     } catch (e) {
       // Keep the reason: a bare "not ready" hid why Node failed where curl
-      // (entrypoint.sh) had just succeeded against the same URL.
+      // (the k8s seed entrypoint.sh) had just succeeded against the same URL.
       last = `${e.code || "error"}: ${e.message}`;
     }
     if (Date.now() - lastReport >= 15000) {
@@ -260,7 +579,9 @@ async function setupKeycloak() {
   const realmRes = await kcPost("/admin/realms", token, {
     realm: KC_REALM,
     enabled: true,
-    registrationAllowed: true,
+    // No self-registration: a self-registered user gets no BDP role and lands
+    // on the UI's "Access denied" page. Admins create accounts instead.
+    registrationAllowed: false,
     loginWithEmailAllowed: true,
     duplicateEmailsAllowed: false,
     resetPasswordAllowed: true,
@@ -275,9 +596,12 @@ async function setupKeycloak() {
     fail(`Realm creation: ${realmRes.status} ${realmRes.body}`);
   }
 
-  // Disable SSL requirement for bdp realm (allows HTTP from external IPs)
+  // Disable SSL requirement for bdp realm (allows HTTP from external IPs).
+  // registrationAllowed is repeated here because realm creation 409s on an
+  // existing realm, and installs seeded before this change had it enabled.
   const sslRes = await kcPut(`/admin/realms/${KC_REALM}`, token, {
     sslRequired: "none",
+    registrationAllowed: false,
   });
   if (sslRes.status === 204) {
     ok("SSL requirement disabled for bdp realm");
@@ -347,26 +671,21 @@ async function setupKeycloak() {
   // chart OIDC config matches what Keycloak expects.
   const toolSecret = (tool, fallback) =>
     process.env[`BDP_${tool.toUpperCase().replace(/-/g, "_")}_CLIENT_SECRET`] || fallback;
-  const TOOL_CLIENTS = [
-    { clientId: "bdp-nifi",       key: "nifi",       secret: "bdp-nifi-secret",       name: "NiFi" },
-    { clientId: "bdp-airflow",    key: "airflow",    secret: "bdp-airflow-secret",    name: "Airflow" },
-    { clientId: "bdp-superset",   key: "superset",   secret: "bdp-superset-secret",   name: "Superset" },
-    { clientId: "bdp-minio",      key: "minio",      secret: "bdp-minio-secret",      name: "MinIO" },
-    { clientId: "bdp-kafka-ui",   key: "kafka-ui",   secret: "bdp-kafka-ui-secret",   name: "Kafka UI" },
-    { clientId: "bdp-jupyterhub", key: "jupyterhub", secret: "bdp-jupyterhub-secret", name: "JupyterHub" },
-    { clientId: "bdp-mlflow",     key: "mlflow",     secret: "bdp-mlflow-secret",     name: "MLflow" },
-  ];
 
   // Scope redirects to THIS server's host rather than the wildcard "*" (which
   // is an open redirect), covering both deployment models:
   //   VM offer  — tools served at http(s)://<host>:<nodePort>/...  (host:port)
-  //   K8s offer — tools served at https://<tool>.<host>/...        (subdomain)
-  // Keycloak accepts a subdomain wildcard, verified to store as-is.
-  const toolRedirectUris = [
-    `http://${SERVER_IP}:*`,
-    `https://${SERVER_IP}:*`,
-    `https://*.${SERVER_IP}/*`,
-  ];
+  //   K8s offer — tools served at http(s)://<tool>.<host>/...      (subdomain,
+  //               IngressManager: <service>.<externalHost>, or
+  //               <service>.<ip>.nip.io when the host is a raw IP)
+  //
+  // Keycloak only honours "*" as a trailing PREFIX wildcard: it STORES
+  // "https://*.<host>/*" without complaint but then compares "https://*.<host>/"
+  // literally, so it never matched a single tool subdomain ("Invalid parameter:
+  // redirect_uri" on MinIO SSO at bdp-mtn). Each tool's own subdomain is
+  // therefore listed explicitly, for both schemes: the scheme the tool sees
+  // depends on whether its ingress got TLS (IngressManager tls-issuer/secret).
+  const toolRedirectUris = (key) => buildToolRedirectUris(SERVER_IP, key);
 
   for (const tc of TOOL_CLIENTS) {
     const tcResult = await upsertClient(token, {
@@ -377,8 +696,8 @@ async function setupKeycloak() {
       secret: toolSecret(tc.key, tc.secret),
       standardFlowEnabled: true,
       directAccessGrantsEnabled: true,
-      serviceAccountsEnabled: false,
-      redirectUris: toolRedirectUris,
+      serviceAccountsEnabled: tc.clientId === "bdp-lakekeeper" || tc.clientId === "bdp-trino",
+      redirectUris: toolRedirectUris(tc.key),
       webOrigins: ["+"],
     });
     if (tcResult === "created" || tcResult === "updated") {
@@ -413,6 +732,8 @@ async function setupKeycloak() {
     redirectUris: [
       `http://${SERVER_IP}/grafana/login/generic_oauth`,
       `https://${SERVER_IP}/grafana/login/generic_oauth`,
+      `http://${SERVER_IP}:3000/grafana/login/generic_oauth`,
+      `https://${SERVER_IP}:3000/grafana/login/generic_oauth`,
     ],
     webOrigins: ["+"],
   });
@@ -422,34 +743,33 @@ async function setupKeycloak() {
     warn(`Client 'grafana': ${grafanaResult}`);
   }
 
-  // Add MinIO policy mapper (maps all OIDC users to consoleAdmin policy)
-  const minioListRes = await kcGet(
-    `/admin/realms/${KC_REALM}/clients?clientId=bdp-minio`,
-    token
-  );
-  if (minioListRes.status === 200) {
-    const minioClients = JSON.parse(minioListRes.body);
-    if (minioClients.length > 0) {
-      const mapperRes = await kcPost(
-        `/admin/realms/${KC_REALM}/clients/${minioClients[0].id}/protocol-mappers/models`,
-        token,
-        {
-          name: "minio-policy",
-          protocol: "openid-connect",
-          protocolMapper: "oidc-hardcoded-claim-mapper",
-          config: {
-            "claim.name": "policy",
-            "claim.value": "consoleAdmin",
-            "jsonType.label": "String",
-            "id.token.claim": "true",
-            "access.token.claim": "true",
-            "userinfo.token.claim": "true",
-          },
-        }
-      );
-      if (mapperRes.status === 201) ok("MinIO policy mapper added");
-      else if (mapperRes.status === 409) ok("MinIO policy mapper exists");
-    }
+  // Audience mapper for proxies that check Keycloak roles. Those run
+  // oauth2-proxy's keycloak-oidc provider (UiAccessService: Ranger), which
+  // verifies the ACCESS token's audience against its client id. Keycloak
+  // does not put the client in "aud" by default (only "account"), so the
+  // login callback failed with a 500 before this.
+  for (const clientId of ["bdp-ranger"]) {
+    const listRes = await kcGet(`/admin/realms/${KC_REALM}/clients?clientId=${clientId}`, token);
+    if (listRes.status !== 200) continue;
+    const clients = JSON.parse(listRes.body);
+    if (clients.length === 0) continue;
+    const audRes = await kcPost(
+      `/admin/realms/${KC_REALM}/clients/${clients[0].id}/protocol-mappers/models`,
+      token,
+      {
+        name: `${clientId}-audience`,
+        protocol: "openid-connect",
+        protocolMapper: "oidc-audience-mapper",
+        config: {
+          "included.client.audience": clientId,
+          "id.token.claim": "false",
+          "access.token.claim": "true",
+        },
+      }
+    );
+    if (audRes.status === 201) ok(`Audience mapper added to '${clientId}'`);
+    else if (audRes.status === 409) ok(`Audience mapper on '${clientId}' exists`);
+    else warn(`Audience mapper on '${clientId}': ${audRes.status}`);
   }
 
   // Create realm roles
@@ -463,80 +783,25 @@ async function setupKeycloak() {
     else warn(`Role '${role}': ${roleRes.status}`);
   }
 
-  // Helper: assign all BDP roles to a user by username
-  async function assignRoles(username) {
-    const listRes = await kcGet(
-      `/admin/realms/${KC_REALM}/users?username=${username}&exact=true`,
-      token
-    );
-    if (listRes.status !== 200) return;
-    const users = JSON.parse(listRes.body);
-    if (users.length === 0) return;
-    const userId = users[0].id;
-    for (const roleName of BDP_ROLES) {
-      const roleGetRes = await kcGet(
-        `/admin/realms/${KC_REALM}/roles/${roleName}`,
-        token
-      );
-      if (roleGetRes.status === 200) {
-        const roleObj = JSON.parse(roleGetRes.body);
-        await kcPost(
-          `/admin/realms/${KC_REALM}/users/${userId}/role-mappings/realm`,
-          token,
-          [roleObj]
-        );
-      }
-    }
-    ok(`Assigned all BDP roles to '${username}'`);
-  }
+  await configureMinioPolicyMapper(token);
 
-  // Create test user: engineer / engineer
-  const userRes = await kcPost(`/admin/realms/${KC_REALM}/users`, token, {
-    username: "engineer",
-    enabled: true,
-    emailVerified: true,
-    email: "engineer@bdp.local",
-    firstName: "BDP",
-    lastName: "Engineer",
-    credentials: [{ type: "password", value: "engineer", temporary: false }],
-  });
-  if (userRes.status === 201) {
-    ok("User 'engineer' created (password: engineer)");
-    // Only on creation: some Keycloak builds ignore credentials in the
-    // create body, so assert the password once. An EXISTING user's
-    // password is never touched — re-runs must be credential-neutral,
-    // or every upgrade resets live passwords to the known default.
-    await setUserPassword(token, "engineer", "engineer");
-  } else if (userRes.status === 409) {
-    ok("User 'engineer' already exists (password left unchanged)");
-  } else {
-    fail(`User creation: ${userRes.status} ${userRes.body}`);
-  }
-  await assignRoles("engineer");
-
-  // Create admin user: admin / admin
-  const adminRes = await kcPost(`/admin/realms/${KC_REALM}/users`, token, {
-    username: "admin",
-    enabled: true,
-    emailVerified: true,
-    email: "admin@bdp.local",
-    firstName: "BDP",
-    lastName: "Admin",
-    credentials: [{ type: "password", value: "admin", temporary: false }],
-  });
-  if (adminRes.status === 201) {
-    ok("User 'admin' created (password: admin)");
-    await setUserPassword(token, "admin", "admin");
-  } else if (adminRes.status === 409) {
-    ok("User 'admin' already exists (password left unchanged)");
-  }
-  await assignRoles("admin");
+  await seedPersonaUsers(token);
 
   return true;
 }
 
 // ── Main ────────────────────────────────────────────────────────────────
 async function main() {
+  if (!SERVER_IP) {
+    console.error(
+      "\x1b[31m  ✗\x1b[0m SERVER_IP is required (the browser-facing IP/host of " +
+      "this server).\n    Re-run as: SERVER_IP=<public-ip> node setup-server.js\n" +
+      "    Refusing to continue — a wrong IP would rewrite Keycloak redirect " +
+      "URIs and break every user's login."
+    );
+    process.exit(1);
+  }
+
   console.log("\n╔══════════════════════════════════════╗");
   console.log("║      BDP Server Setup Script         ║");
   console.log("╚══════════════════════════════════════╝\n");
@@ -559,9 +824,10 @@ async function main() {
   if (kcOk) {
     ok("Keycloak realm 'bdp' ready");
     ok("Client 'bdp-ui' ready");
-    ok("Tool OIDC clients: nifi, airflow, superset, minio, kafka-ui, jupyterhub, mlflow");
+    ok("Tool OIDC clients: nifi, airflow, superset, minio, kafka-ui, jupyterhub, mlflow, trino, ranger, lakekeeper");
     ok("Client 'grafana' ready (same-origin SSO behind the gateway)");
-    ok("Users: engineer/engineer, admin/admin");
+    ok(`Users: ${SEED_USERS.filter((u) => u.password).map((u) => `${u.username}/${u.password}`).join(", ")}`);
+    ok(`Users without a default password: ${SEED_USERS.filter((u) => !u.password).map((u) => u.username).join(", ")}`);
     console.log();
     log("Keycloak admin console:");
     console.log(`  ${KC_BASE}/admin/master/console/`);
@@ -572,10 +838,27 @@ async function main() {
   }
   console.log("══════════════════════════════════════\n");
 
-  // Exit non-zero on any failure. Exiting 0 here let entrypoint.sh carry on
-  // into the password reset against a realm that was never created, which
-  // died with a misleading `jq: Cannot index object with number`.
+  // Exit non-zero on any failure. Exiting 0 here let the k8s seed's
+  // entrypoint.sh carry on into the password reset against a realm that was
+  // never created, which died with a misleading `jq: Cannot index object`.
   if (!pgOk || !kcOk) process.exitCode = 1;
 }
 
-main().catch((e) => { fail(e.message); process.exit(1); });
+if (require.main === module) {
+  main().catch((e) => { fail(e.message); process.exit(1); });
+}
+
+module.exports = {
+  BDP_ROLES,
+  SEED_USERS,
+  SEED_USER_ROLES,
+  MINIO_ROLE_POLICY_MAP,
+  MINIO_POLICY_MAPPER,
+  TOOL_CLIENTS,
+  buildToolRedirectUris,
+  seedPassword,
+  setUserPassword,
+  assignRoles,
+  seedPersonaUsers,
+  configureMinioPolicyMapper,
+};
